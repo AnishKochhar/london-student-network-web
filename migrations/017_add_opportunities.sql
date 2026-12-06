@@ -140,7 +140,6 @@ CREATE INDEX IF NOT EXISTS idx_opportunities_featured          ON opportunities 
 CREATE INDEX IF NOT EXISTS idx_opportunities_published_at      ON opportunities (published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_opportunities_type              ON opportunities (type);
 CREATE INDEX IF NOT EXISTS idx_saved_opportunities_user        ON saved_opportunities (user_id);
-CREATE INDEX IF NOT EXISTS idx_saved_opportunities_pair        ON saved_opportunities (user_id, opportunity_id);
 CREATE INDEX IF NOT EXISTS idx_opportunity_imports_status      ON opportunity_imports (status);
 CREATE INDEX IF NOT EXISTS idx_opportunity_interactions_lookup ON opportunity_interactions (opportunity_id, event_type);
 CREATE INDEX IF NOT EXISTS idx_opportunity_scrape_runs_source  ON opportunity_scrape_runs (source_id);
