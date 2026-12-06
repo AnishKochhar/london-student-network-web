@@ -1,29 +1,25 @@
 -- 000_base_schema.sql
--- Base schema: the tables that existed on production before migration 002,
--- recreated from a schema-only snapshot of production taken 2026-12-06.
+-- Base schema: the tables, functions and triggers that exist on production but
+-- are created by no migration, recreated from schema-only extracts of
+-- production taken 2026-12-06 (PostgreSQL 16.16).
 --
 -- Purpose: let a brand new database (staging, a fresh Neon branch, local
 -- Docker) be built from migrations/ alone. Production already has every object
 -- in this file, so on production this file is recorded by the one-time
 -- baseline and never executed. If it is ever executed there, every statement
--- is a no-op (IF NOT EXISTS, and the functions and triggers are created only
--- when a function or trigger of that name is missing).
+-- is a no-op: tables and indexes use IF NOT EXISTS, and each function and
+-- trigger is created only when one of that name is missing.
 --
--- What it contains: the 31 tables no migration creates, with the columns,
--- defaults, primary keys, unique and check constraints, foreign keys and
--- indexes they had before 002 added anything to them. Columns that 002 to 016
--- add to users, events, tickets and event_registrations are NOT here; those
--- migrations add them.
+-- What it contains: the 31 tables no migration creates, with their columns
+-- (exact VARCHAR lengths), defaults, primary keys, unique and check
+-- constraints, foreign keys and indexes, plus the four functions and three
+-- triggers no migration creates. Columns that 002 to 016 add to users, events,
+-- tickets and event_registrations are NOT here; those migrations add them.
+-- event_payments.donation_amount, which exists on production but in no
+-- migration, is added by 016a_backfill_missing_schema.sql.
 --
--- Known limits of the snapshot this was built from (see the PR description):
---   * VARCHAR lengths are taken from the original DDL in git history where it
---     exists (users, events, threads and the other first-generation tables) and
---     are unbounded for tables that never had checked-in DDL.
---   * NUMERIC columns have no precision or scale.
---   * The bodies of the four base functions and the definitions of their
---     triggers are not in the snapshot. They are minimal stand-ins, marked
---     below, and must be replaced with pg_get_functiondef output before this
---     file is baselined.
+-- This file is checksum-final once baselined: never edit it after that.
+-- NUMERIC columns have no precision or scale (production has none).
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
@@ -35,9 +31,9 @@ CREATE TABLE IF NOT EXISTS users (
     role VARCHAR(20) DEFAULT 'user'::character varying,
     emailverified BOOLEAN DEFAULT false,
     created_at TIMESTAMP DEFAULT now(),
-    logo_url VARCHAR,
+    logo_url VARCHAR(255),
     is_test_account BOOLEAN DEFAULT false NOT NULL,
-    referral_code VARCHAR,
+    referral_code VARCHAR(50),
     last_login TIMESTAMPTZ,
     CONSTRAINT users_pkey PRIMARY KEY (id),
     CONSTRAINT users_email_key UNIQUE (email),
@@ -93,8 +89,8 @@ CREATE TABLE IF NOT EXISTS company_information (
     website VARCHAR(255),
     logo_url VARCHAR(255),
     motivation TEXT,
-    contact_name VARCHAR,
-    contact_email VARCHAR,
+    contact_name VARCHAR(255),
+    contact_email VARCHAR(255),
     CONSTRAINT company_information_pkey PRIMARY KEY (id),
     CONSTRAINT company_information_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -139,7 +135,7 @@ CREATE TABLE IF NOT EXISTS events (
     from_instagram BOOLEAN DEFAULT false NOT NULL,
     start_datetime TIMESTAMPTZ,
     end_datetime TIMESTAMPTZ,
-    external_forward_email VARCHAR,
+    external_forward_email VARCHAR(255),
     is_multi_day BOOLEAN DEFAULT false,
     created_at TIMESTAMPTZ DEFAULT now(),
     updated_at TIMESTAMPTZ DEFAULT now(),
@@ -175,12 +171,12 @@ CREATE TABLE IF NOT EXISTS event_registrations (
 CREATE TABLE IF NOT EXISTS event_reports (
     id UUID DEFAULT gen_random_uuid() NOT NULL,
     event_id UUID NOT NULL,
-    reporter_name VARCHAR,
-    reporter_email VARCHAR,
+    reporter_name VARCHAR(255),
+    reporter_email VARCHAR(255),
     reporter_user_id UUID,
     reason TEXT NOT NULL,
     additional_details TEXT,
-    status VARCHAR DEFAULT 'pending'::character varying,
+    status VARCHAR(50) DEFAULT 'pending'::character varying,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     resolved_at TIMESTAMP,
     resolved_by UUID,
@@ -238,13 +234,13 @@ CREATE TABLE IF NOT EXISTS linkedin_post_queue (
     id UUID DEFAULT gen_random_uuid() NOT NULL,
     post_content TEXT NOT NULL,
     event_ids TEXT[] NOT NULL,
-    status VARCHAR DEFAULT 'pending'::character varying,
+    status VARCHAR(20) DEFAULT 'pending'::character varying,
     created_at TIMESTAMPTZ DEFAULT now(),
     approved_at TIMESTAMPTZ,
-    approved_by VARCHAR,
+    approved_by VARCHAR(255),
     published_at TIMESTAMPTZ,
     rejection_reason TEXT,
-    linkedin_post_id VARCHAR,
+    linkedin_post_id VARCHAR(255),
     auto_approved BOOLEAN DEFAULT false,
     event_data JSONB,
     error_log TEXT,
@@ -253,25 +249,25 @@ CREATE TABLE IF NOT EXISTS linkedin_post_queue (
 );
 
 CREATE TABLE IF NOT EXISTS messages (
-    id VARCHAR NOT NULL,
-    room_id VARCHAR DEFAULT 'general'::character varying NOT NULL,
-    username VARCHAR NOT NULL,
+    id VARCHAR(100) NOT NULL,
+    room_id VARCHAR(100) DEFAULT 'general'::character varying NOT NULL,
+    username VARCHAR(100) NOT NULL,
     message TEXT NOT NULL,
     timestamp TIMESTAMPTZ DEFAULT now(),
-    user_id VARCHAR,
+    user_id VARCHAR(100),
     persisted BOOLEAN DEFAULT false,
     CONSTRAINT messages_pkey PRIMARY KEY (id)
 );
 
 CREATE TABLE IF NOT EXISTS newsletter_campaigns (
     id UUID DEFAULT uuid_generate_v4() NOT NULL,
-    name VARCHAR NOT NULL,
-    subject VARCHAR NOT NULL,
-    from_name VARCHAR DEFAULT 'London Student Network'::character varying,
-    reply_to VARCHAR DEFAULT 'hello@londonstudentnetwork.com'::character varying,
+    name VARCHAR(255) NOT NULL,
+    subject VARCHAR(500) NOT NULL,
+    from_name VARCHAR(255) DEFAULT 'London Student Network'::character varying,
+    reply_to VARCHAR(255) DEFAULT 'hello@londonstudentnetwork.com'::character varying,
     content_html TEXT NOT NULL,
     content_json JSONB,
-    status VARCHAR DEFAULT 'draft'::character varying,
+    status VARCHAR(50) DEFAULT 'draft'::character varying,
     scheduled_for TIMESTAMP,
     sent_at TIMESTAMP,
     total_recipients INTEGER DEFAULT 0,
@@ -287,9 +283,9 @@ CREATE TABLE IF NOT EXISTS newsletter_campaigns (
 CREATE TABLE IF NOT EXISTS newsletter_attachments (
     id UUID DEFAULT uuid_generate_v4() NOT NULL,
     campaign_id UUID,
-    filename VARCHAR NOT NULL,
+    filename VARCHAR(500) NOT NULL,
     url TEXT NOT NULL,
-    mime_type VARCHAR,
+    mime_type VARCHAR(100),
     size_bytes INTEGER,
     uploaded_at TIMESTAMP DEFAULT now(),
     CONSTRAINT newsletter_attachments_pkey PRIMARY KEY (id),
@@ -298,9 +294,9 @@ CREATE TABLE IF NOT EXISTS newsletter_attachments (
 
 CREATE TABLE IF NOT EXISTS newsletter_groups (
     id UUID DEFAULT uuid_generate_v4() NOT NULL,
-    name VARCHAR NOT NULL,
+    name VARCHAR(255) NOT NULL,
     description TEXT,
-    filter_type VARCHAR NOT NULL,
+    filter_type VARCHAR(50) NOT NULL,
     filter_criteria JSONB,
     is_system_group BOOLEAN DEFAULT false,
     allow_one_time_send BOOLEAN DEFAULT false,
@@ -324,9 +320,9 @@ CREATE TABLE IF NOT EXISTS newsletter_campaign_recipients (
     id UUID DEFAULT uuid_generate_v4() NOT NULL,
     campaign_id UUID NOT NULL,
     user_id UUID,
-    email VARCHAR NOT NULL,
-    name VARCHAR,
-    status VARCHAR DEFAULT 'pending'::character varying,
+    email VARCHAR(255) NOT NULL,
+    name VARCHAR(255),
+    status VARCHAR(50) DEFAULT 'pending'::character varying,
     sent_at TIMESTAMP,
     error_message TEXT,
     created_at TIMESTAMP DEFAULT now(),
@@ -340,8 +336,8 @@ CREATE TABLE IF NOT EXISTS profiles (
     user_id UUID NOT NULL,
     headline TEXT,
     bio TEXT,
-    location VARCHAR,
-    phone VARCHAR,
+    location VARCHAR(255),
+    phone VARCHAR(50),
     linkedin_url TEXT,
     github_url TEXT,
     portfolio_url TEXT,
@@ -358,8 +354,8 @@ CREATE TABLE IF NOT EXISTS profiles (
 CREATE TABLE IF NOT EXISTS profile_experience (
     id SERIAL NOT NULL,
     profile_id UUID NOT NULL,
-    title VARCHAR NOT NULL,
-    company VARCHAR NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    company VARCHAR(255) NOT NULL,
     start_date DATE NOT NULL,
     end_date DATE,
     description TEXT,
@@ -370,7 +366,7 @@ CREATE TABLE IF NOT EXISTS profile_experience (
 CREATE TABLE IF NOT EXISTS profile_skills (
     id SERIAL NOT NULL,
     profile_id UUID NOT NULL,
-    skill_name VARCHAR NOT NULL,
+    skill_name VARCHAR(100) NOT NULL,
     CONSTRAINT profile_skills_pkey PRIMARY KEY (id),
     CONSTRAINT profile_skills_profile_id_fkey FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
 );
@@ -379,7 +375,7 @@ CREATE TABLE IF NOT EXISTS referrals (
     id UUID DEFAULT gen_random_uuid() NOT NULL,
     referrer_id UUID NOT NULL,
     referred_user_id UUID,
-    referral_code VARCHAR NOT NULL,
+    referral_code VARCHAR(50) NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now(),
     registered_at TIMESTAMPTZ,
     CONSTRAINT referrals_pkey PRIMARY KEY (id),
@@ -395,15 +391,15 @@ CREATE TABLE IF NOT EXISTS society_information (
     website VARCHAR(255),
     logo_url VARCHAR(255),
     tags INTEGER[],
-    university_affiliation VARCHAR,
+    university_affiliation VARCHAR(255),
     connect_account_id TEXT DEFAULT ''::text,
     long_term_access_token TEXT,
-    additional_email VARCHAR,
-    phone_number VARCHAR,
+    additional_email VARCHAR(255),
+    phone_number VARCHAR(20),
     hidden BOOLEAN DEFAULT false,
     instagram_asui TEXT,
     priority INTEGER DEFAULT 2,
-    slug VARCHAR,
+    slug VARCHAR(60),
     allow_donations BOOLEAN DEFAULT false,
     CONSTRAINT society_information_pkey PRIMARY KEY (id),
     CONSTRAINT society_information_priority_check CHECK (((priority >= 1) AND (priority <= 5))),
@@ -412,7 +408,7 @@ CREATE TABLE IF NOT EXISTS society_information (
 
 CREATE TABLE IF NOT EXISTS tags (
     value INTEGER NOT NULL,
-    label VARCHAR NOT NULL,
+    label VARCHAR(255) NOT NULL,
     CONSTRAINT tags_pkey PRIMARY KEY (value)
 );
 
@@ -449,7 +445,7 @@ CREATE TABLE IF NOT EXISTS user_information (
     course VARCHAR(255),
     level_of_study VARCHAR(255),
     newsletter_subscribe BOOLEAN DEFAULT false,
-    referrer VARCHAR,
+    referrer VARCHAR(255),
     CONSTRAINT user_information_pkey PRIMARY KEY (id),
     CONSTRAINT user_information_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -457,7 +453,7 @@ CREATE TABLE IF NOT EXISTS user_information (
 CREATE TABLE IF NOT EXISTS usernames (
     id SERIAL NOT NULL,
     user_id UUID NOT NULL,
-    username VARCHAR NOT NULL,
+    username VARCHAR(100) NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now(),
     updated_at TIMESTAMPTZ DEFAULT now(),
     CONSTRAINT usernames_pkey PRIMARY KEY (id),
@@ -502,40 +498,106 @@ CREATE INDEX IF NOT EXISTS idx_usernames_user_id ON usernames USING btree (user_
 CREATE UNIQUE INDEX IF NOT EXISTS idx_usernames_username_lower_unique ON usernames USING btree (lower((username)::text));
 
 -- ---------------------------------------------------------------------------
--- Functions and triggers. STAND-INS: names and trigger placement come from the
--- snapshot, bodies do not. Each is created only if absent.
+-- Functions and triggers, as defined on production. Each is created only if
+-- absent.
 -- ---------------------------------------------------------------------------
 DO $do$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'update_events_updated_at') THEN
-        CREATE FUNCTION update_events_updated_at() RETURNS trigger AS $f$
-        BEGIN
-            NEW.updated_at = NOW();
-            RETURN NEW;
-        END;
-        $f$ LANGUAGE plpgsql;
+CREATE FUNCTION public.update_events_updated_at()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$function$;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'update_usernames_updated_at') THEN
-        CREATE FUNCTION update_usernames_updated_at() RETURNS trigger AS $f$
-        BEGIN
-            NEW.updated_at = NOW();
-            RETURN NEW;
-        END;
-        $f$ LANGUAGE plpgsql;
+CREATE FUNCTION public.update_usernames_updated_at()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$function$;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'validate_username_format') THEN
-        CREATE FUNCTION validate_username_format() RETURNS trigger AS $f$
-        BEGIN
-            RETURN NEW;
-        END;
-        $f$ LANGUAGE plpgsql;
+CREATE FUNCTION public.validate_username_format()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_role VARCHAR(20);
+BEGIN
+    -- Get the user's role
+    SELECT role INTO v_role FROM users WHERE id = NEW.user_id;
+
+    -- Check if user exists
+    IF v_role IS NULL THEN
+        RAISE EXCEPTION 'No user found for user_id=%', NEW.user_id
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    -- Trim spaces check (already handled by constraint, but double-check)
+    IF NEW.username <> TRIM(NEW.username) THEN
+        RAISE EXCEPTION 'Username cannot have leading or trailing spaces';
+    END IF;
+
+    -- Different validation based on role
+    IF v_role = 'user' THEN
+        -- For regular users: alphanumeric + underscore/hyphen
+        -- Must start and end with alphanumeric
+        IF LENGTH(NEW.username) = 1 THEN
+            -- Single character must be alphanumeric
+            IF NEW.username !~ '^[a-zA-Z0-9]$' THEN
+                RAISE EXCEPTION 'Single character username must be a letter or number.';
+            END IF;
+        ELSIF LENGTH(NEW.username) = 2 THEN
+            -- Two characters must both be alphanumeric
+            IF NEW.username !~ '^[a-zA-Z0-9]{2}$' THEN
+                RAISE EXCEPTION 'Two character username must contain only letters or numbers.';
+            END IF;
+        ELSE
+            -- 3+ characters: alphanumeric at start/end, can have underscore/hyphen in middle
+            IF NEW.username !~ '^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$' THEN
+                RAISE EXCEPTION 'Invalid username for users. Must contain only letters, numbers, underscores, and hyphens. Cannot start or end with underscore or hyphen.';
+            END IF;
+        END IF;
+    ELSE
+        -- For organisers and companies: allow spaces and more characters
+        -- Must start and end with alphanumeric, can contain spaces/dots/underscores/hyphens in between
+        IF NEW.username !~ '^[a-zA-Z0-9]([a-zA-Z0-9 ._-]*[a-zA-Z0-9])?$' THEN
+            RAISE EXCEPTION 'Invalid organization username. Must start and end with letters or numbers. Can contain spaces, dots, underscores, and hyphens in between.';
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$function$;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'generate_referral_code') THEN
-        CREATE FUNCTION generate_referral_code() RETURNS text AS $f$
-        BEGIN
-            RETURN upper(substr(md5(random()::text || clock_timestamp()::text), 1, 8));
-        END;
-        $f$ LANGUAGE plpgsql;
+CREATE FUNCTION public.generate_referral_code()
+ RETURNS character varying
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    adjectives TEXT[] := ARRAY['happy','bright','swift','clever','brave','calm','bold','cool','wise','kind'];
+    nouns      TEXT[] := ARRAY['tiger','eagle','lion','wolf','bear','fox','hawk','shark','whale','dragon'];
+    actions    TEXT[] := ARRAY['runs','flies','jumps','roars','shines','dances','soars','glows','strikes','races'];
+    adjective  TEXT;
+    noun       TEXT;
+    action     TEXT;
+BEGIN
+    adjective := adjectives[floor(random() * array_length(adjectives, 1) + 1)::int];
+    noun      := nouns[floor(random() * array_length(nouns, 1) + 1)::int];
+    action    := actions[floor(random() * array_length(actions, 1) + 1)::int];
+    RETURN adjective || '-' || noun || '-' || action;
+END;
+$function$;
     END IF;
 END
 $do$;
@@ -543,16 +605,13 @@ $do$;
 DO $do$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trigger_events_updated_at' AND NOT tgisinternal) THEN
-        CREATE TRIGGER trigger_events_updated_at BEFORE UPDATE ON events
-            FOR EACH ROW EXECUTE FUNCTION update_events_updated_at();
+        CREATE TRIGGER trigger_events_updated_at BEFORE UPDATE ON public.events FOR EACH ROW EXECUTE FUNCTION update_events_updated_at();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'update_usernames_updated_at_trigger' AND NOT tgisinternal) THEN
-        CREATE TRIGGER update_usernames_updated_at_trigger BEFORE UPDATE ON usernames
-            FOR EACH ROW EXECUTE FUNCTION update_usernames_updated_at();
+        CREATE TRIGGER update_usernames_updated_at_trigger BEFORE UPDATE ON public.usernames FOR EACH ROW EXECUTE FUNCTION update_usernames_updated_at();
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'validate_username_format_trigger' AND NOT tgisinternal) THEN
-        CREATE TRIGGER validate_username_format_trigger BEFORE INSERT OR UPDATE ON usernames
-            FOR EACH ROW EXECUTE FUNCTION validate_username_format();
+        CREATE TRIGGER validate_username_format_trigger BEFORE INSERT OR UPDATE ON public.usernames FOR EACH ROW EXECUTE FUNCTION validate_username_format();
     END IF;
 END
 $do$;
