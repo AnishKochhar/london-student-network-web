@@ -32,6 +32,13 @@ describe("migration 018", () => {
         expect(checked).toEqual(created);
     });
 
+    it("makes a society slug unique per university, not across the table", () => {
+        const sql = sqlOnly(migration);
+        const societies = sql.match(/CREATE TABLE IF NOT EXISTS societies \(([\s\S]*?)\n\);/)?.[1] ?? "";
+        expect(societies).toMatch(/UNIQUE \(university_id, slug\)/);
+        expect(societies).not.toMatch(/\bslug\s+TEXT NOT NULL UNIQUE/);
+    });
+
     it("keeps the preflight read-only", () => {
         const sql = sqlOnly(preflight);
         expect(sql).toMatch(/BEGIN READ ONLY/);

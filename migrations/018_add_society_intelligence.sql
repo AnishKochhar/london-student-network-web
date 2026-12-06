@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS universities (
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS societies (
     id                         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    slug                       TEXT NOT NULL UNIQUE,
+    slug                       TEXT NOT NULL,
     name                       TEXT NOT NULL,
     normalised_name            TEXT NOT NULL DEFAULT '',
     university_id              TEXT NOT NULL REFERENCES universities(id),
@@ -94,7 +94,11 @@ CREATE TABLE IF NOT EXISTS societies (
     primary_source_id          UUID,   -- soft link to society_sources (avoids circular FK)
     created_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    published_at               TIMESTAMPTZ
+    published_at               TIMESTAMPTZ,
+    -- A slug is only unique inside its university: the public URL is
+    -- /network/<university>/<slug>, so two universities can both have
+    -- "debating-society".
+    CONSTRAINT societies_university_slug_key UNIQUE (university_id, slug)
 );
 
 -- ---------------------------------------------------------------------------
