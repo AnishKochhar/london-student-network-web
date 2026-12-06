@@ -157,17 +157,41 @@ export function buildPlan(files: MigrationFile[], applied: AppliedMigration[]): 
     };
 }
 
-export async function plan(client: Client, files: MigrationFile[]): Promise<Plan> {
-    await ensureTrackingTable(client);
+export interface PlanOptions {
+    requireBaseline?: boolean;
+}
+
+async function assertBaselined(client: Client): Promise<void> {
+    const found = await client.query("SELECT to_regclass($1) AS t", [`public.${TRACKING_TABLE}`]);
+    const rows = found.rows[0].t
+        ? (await client.query(`SELECT 1 FROM ${TRACKING_TABLE} LIMIT 1`)).rowCount
+        : 0;
+    if (!rows) {
+        throw new MigrationError(
+            `${TRACKING_TABLE} does not exist or is empty, so nothing is recorded as applied and every migration ` +
+                `from 002 would run again. Dispatch this workflow with mode baseline and baseline_to ` +
+                `<last hand-applied file> first. Nothing was changed.`
+        );
+    }
+}
+
+export async function plan(
+    client: Client,
+    files: MigrationFile[],
+    options: PlanOptions = {}
+): Promise<Plan> {
+    if (options.requireBaseline) await assertBaselined(client);
+    else await ensureTrackingTable(client);
     return buildPlan(files, await readApplied(client));
 }
 
 export async function apply(
     client: Client,
     files: MigrationFile[],
-    log: (line: string) => void = () => {}
+    log: (line: string) => void = () => {},
+    options: PlanOptions = {}
 ): Promise<string[]> {
-    const { pending } = await plan(client, files);
+    const { pending } = await plan(client, files, options);
     const done: string[] = [];
     for (const file of pending) {
         await runPreflight(client, file, log);
@@ -257,12 +281,14 @@ function scrub(message: string, url: string): string {
 interface CliArgs {
     mode: "plan" | "apply" | "baseline";
     baselineTo?: string;
+    requireBaseline: boolean;
     dir: string;
 }
 
 export function parseArgs(argv: string[]): CliArgs {
     let mode: CliArgs["mode"] | undefined;
     let baselineTo: string | undefined;
+    let requireBaseline = false;
     let dir = path.resolve(__dirname, "../migrations");
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
@@ -274,14 +300,18 @@ export function parseArgs(argv: string[]): CliArgs {
             if (!baselineTo || baselineTo.startsWith("--")) {
                 throw new MigrationError("--baseline needs a filename, for example 016_event_invitations.sql");
             }
-        } else if (arg === "--dir") {
+        } else if (arg === "--require-baseline") requireBaseline = true;
+        else if (arg === "--dir") {
             const value = argv[++i];
             if (!value) throw new MigrationError("--dir needs a path");
             dir = path.resolve(value);
         } else throw new MigrationError(`unknown argument ${arg}`);
     }
-    if (!mode) throw new MigrationError("usage: db-migrate --plan | --apply | --baseline <up-to-filename>");
-    return { mode, baselineTo, dir };
+    if (!mode) throw new MigrationError("usage: db-migrate (--plan | --apply) [--require-baseline] | --baseline <up-to-filename>");
+    if (mode === "baseline" && requireBaseline) {
+        throw new MigrationError("--require-baseline cannot be combined with --baseline");
+    }
+    return { mode, baselineTo, requireBaseline, dir };
 }
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -295,12 +325,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         try {
             const log = (line: string) => console.log(line);
             if (args.mode === "plan") {
-                const p = await plan(client, files);
+                const p = await plan(client, files, { requireBaseline: args.requireBaseline });
                 console.log(`applied: ${p.applied.length}`);
                 console.log(`pending: ${p.pending.length}`);
                 for (const f of p.pending) console.log(`  ${f.name}`);
             } else if (args.mode === "apply") {
-                const done = await apply(client, files, log);
+                const done = await apply(client, files, log, { requireBaseline: args.requireBaseline });
                 console.log(done.length ? `applied ${done.length} migration(s)` : "nothing to apply");
             } else {
                 const done = await baseline(client, files, args.baselineTo as string, log);

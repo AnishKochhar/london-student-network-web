@@ -43,6 +43,10 @@ to production by hand.
   `--apply`. Each file commits in its own transaction together with its row in
   `schema_migrations (filename, checksum, applied_at)`, so a failed file rolls
   back completely and later files do not run.
+- Plan and apply pass `--require-baseline`: if `schema_migrations` does not
+  exist or has no rows, they stop with a message and change nothing. Only a
+  dispatch with `mode = baseline` can create the table, so a forgotten baseline
+  can never replay 002 onward.
 - The script reads only `DATABASE_URL` and never prints it. Error messages have
   the URL, host, user, password and database name removed.
 
@@ -61,8 +65,8 @@ table yet. Before the first real run, dispatch the workflow with
 `mode = baseline` and `baseline_to = 016_event_invitations.sql`. That records
 002 to 016 without executing them. Then dispatch `mode = plan` and check the
 pending list is only what you expect (017 and later). Do this once, before
-merging any migration PR, otherwise the first push to `main` would try to run
-002 onward against a schema that already has them.
+merging any migration PR, otherwise the first push to `main` fails with a
+"dispatch baseline first" message (it will not replay 002 onward).
 
 If the staging database was also built by hand, the same baseline step runs
 there first. A staging database created from the current production schema

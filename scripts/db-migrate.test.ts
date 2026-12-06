@@ -169,6 +169,48 @@ describe.skipIf(!TEST_URL)("db-migrate against Postgres", () => {
         expect(rows.rowCount).toBe(0);
     });
 
+    describe("require baseline", () => {
+        it("refuses to plan or apply when schema_migrations does not exist, and creates nothing", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            const files = await loadMigrationFiles(dir);
+            await expect(apply(client, files, undefined, { requireBaseline: true })).rejects.toThrow(
+                /Dispatch this workflow with mode baseline/
+            );
+            await expect(plan(client, files, { requireBaseline: true })).rejects.toThrow(/mode baseline/);
+            expect(await tableExists("a")).toBe(false);
+            expect(await tableExists("schema_migrations")).toBe(false);
+        });
+
+        it("refuses when schema_migrations exists but has no rows", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            const files = await loadMigrationFiles(dir);
+            await plan(client, files);
+            await expect(apply(client, files, undefined, { requireBaseline: true })).rejects.toThrow(/empty/);
+            expect(await tableExists("a")).toBe(false);
+        });
+
+        it("applies once a baseline exists", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            await write("002_b.sql", "CREATE TABLE b (id int);");
+            const files = await loadMigrationFiles(dir);
+            await baseline(client, files, "001_a.sql");
+            expect(await apply(client, files, undefined, { requireBaseline: true })).toEqual(["002_b.sql"]);
+        });
+
+        it("through the CLI exits 1 on an unbaselined database and passes after a baseline", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            vi.spyOn(console, "log").mockImplementation(() => undefined);
+            const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+            const env = { DATABASE_URL: TEST_URL };
+            expect(await main(["--dir", dir, "--apply", "--require-baseline"], env)).toBe(1);
+            expect(err.mock.calls.join("\n")).toMatch(/baseline/);
+            expect(await tableExists("a")).toBe(false);
+            expect(await main(["--dir", dir, "--baseline", "001_a.sql"], env)).toBe(0);
+            expect(await main(["--dir", dir, "--apply", "--require-baseline"], env)).toBe(0);
+            vi.restoreAllMocks();
+        });
+    });
+
     describe("preflight", () => {
         async function writePreflight(name: string, sql: string): Promise<void> {
             await mkdir(path.join(dir, "preflight"), { recursive: true });

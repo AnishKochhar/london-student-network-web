@@ -73,13 +73,13 @@ jobs:
         if: env.HAS_STAGING == 'true'
         env:
           DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
-        run: pnpm db:migrate --plan
+        run: pnpm db:migrate --plan --require-baseline
 
       - name: Apply
         if: env.HAS_STAGING == 'true' && env.MODE == 'apply'
         env:
           DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
-        run: pnpm db:migrate --apply
+        run: pnpm db:migrate --apply --require-baseline
 
   production:
     name: Production
@@ -115,10 +115,10 @@ jobs:
       - name: Plan
         env:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
-        run: pnpm db:migrate --plan
+        run: pnpm db:migrate --plan --require-baseline
 
       - name: Apply
         if: env.MODE == 'apply'
         env:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
-        run: pnpm db:migrate --apply
+        run: pnpm db:migrate --apply --require-baseline
