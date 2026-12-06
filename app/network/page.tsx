@@ -4,6 +4,7 @@ import {
     getPublishedSocieties,
     listUniversities,
 } from "@/app/lib/societies/queries";
+import { toPublicSocieties } from "@/app/lib/societies/public";
 import { collectCategories, collectTypes } from "@/app/lib/societies/selectors";
 
 export const dynamic = "force-dynamic";
@@ -15,10 +16,13 @@ export const metadata: Metadata = {
 };
 
 export default async function NetworkPage() {
-    const [societies, universities] = await Promise.all([
+    const [published, universities] = await Promise.all([
         getPublishedSocieties(),
         listUniversities(),
     ]);
+    // Only display fields leave the server: the directory is a client component,
+    // so anything passed to it is serialised into the page HTML.
+    const societies = toPublicSocieties(published);
 
     const uniOptions = universities
         .filter((u) => societies.some((s) => s.universityId === u.id))

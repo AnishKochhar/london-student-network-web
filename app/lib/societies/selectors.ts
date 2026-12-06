@@ -6,8 +6,25 @@
 
 import type { Society, SocietyFilters, SocietyType } from "./types";
 
+type Searchable = Pick<
+    Society,
+    | "name"
+    | "shortDescription"
+    | "description"
+    | "category"
+    | "universityShortName"
+    | "tags"
+>;
+type Filterable = Searchable & Pick<Society, "universityId" | "type">;
+type Activity = { activityScore?: number | null; activityRank?: number };
+type Sortable = Pick<Society, "name" | "isFeatured" | "publishedAt"> & Activity;
+
+/** Higher is more active; works on a full Society or a PublicSociety. */
+const activityOf = (s: Activity): number =>
+    s.activityRank !== undefined ? -s.activityRank : (s.activityScore ?? 0);
+
 /** Case-insensitive search over name, descriptions, category and tags. */
-function matchesSearch(society: Society, q: string): boolean {
+function matchesSearch(society: Searchable, q: string): boolean {
     const hay = [
         society.name,
         society.shortDescription,
@@ -26,10 +43,10 @@ function matchesSearch(society: Society, q: string): boolean {
         .every((term) => hay.includes(term));
 }
 
-export function filterSocieties(
-    societies: Society[],
+export function filterSocieties<T extends Filterable>(
+    societies: T[],
     filters: SocietyFilters,
-): Society[] {
+): T[] {
     return societies.filter((s) => {
         if (filters.search && !matchesSearch(s, filters.search)) return false;
         if (
@@ -56,10 +73,10 @@ const timeOf = (iso?: string | null): number => {
     return Number.isNaN(t) ? 0 : t;
 };
 
-export function sortSocieties(
-    societies: Society[],
+export function sortSocieties<T extends Sortable>(
+    societies: T[],
     sort: SocietyFilters["sort"] = "featured",
-): Society[] {
+): T[] {
     const copy = [...societies];
     switch (sort) {
         case "name":
@@ -70,28 +87,30 @@ export function sortSocieties(
             );
         case "activity":
             return copy.sort(
-                (a, b) => (b.activityScore ?? 0) - (a.activityScore ?? 0),
+                (a, b) => activityOf(b) - activityOf(a),
             );
         case "featured":
         default:
             return copy.sort(
                 (a, b) =>
                     Number(b.isFeatured) - Number(a.isFeatured) ||
-                    (b.activityScore ?? 0) - (a.activityScore ?? 0) ||
+                    activityOf(b) - activityOf(a) ||
                     timeOf(b.publishedAt) - timeOf(a.publishedAt),
             );
     }
 }
 
 /** Distinct categories present in the set, alphabetical. */
-export function collectCategories(societies: Society[]): string[] {
+export function collectCategories(
+    societies: Pick<Society, "category">[],
+): string[] {
     const set = new Set<string>();
     for (const s of societies) if (s.category) set.add(s.category);
     return [...set].sort();
 }
 
 /** Distinct society types present in the set. */
-export function collectTypes(societies: Society[]): SocietyType[] {
+export function collectTypes(societies: Pick<Society, "type">[]): SocietyType[] {
     const set = new Set<SocietyType>();
     for (const s of societies) set.add(s.type);
     return [...set];

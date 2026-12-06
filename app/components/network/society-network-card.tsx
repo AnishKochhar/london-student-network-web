@@ -1,8 +1,19 @@
 import Link from "next/link";
-import {
-    SOCIETY_TYPE_LABELS,
-    type Society,
-} from "@/app/lib/societies/types";
+import { SOCIETY_TYPE_LABELS, type Society } from "@/app/lib/societies/types";
+
+type CardSociety = Pick<
+    Society,
+    | "slug"
+    | "name"
+    | "universityId"
+    | "universityShortName"
+    | "type"
+    | "category"
+    | "tags"
+    | "shortDescription"
+    | "logoUrl"
+    | "isFeatured"
+>;
 
 /** Initials for the gradient avatar fallback. */
 function initials(name: string): string {
@@ -20,7 +31,7 @@ function initials(name: string): string {
  * /network/[universitySlug]/[societySlug] (university id == slug for the five
  * targets).
  */
-export default function SocietyNetworkCard({ society }: { society: Society }) {
+export default function SocietyNetworkCard({ society }: { society: CardSociety }) {
     const href = `/network/${society.universityId}/${society.slug}`;
     return (
         <Link

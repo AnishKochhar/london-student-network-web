@@ -3,13 +3,13 @@
 import { useMemo, useState } from "react";
 import { MagnifyingGlassIcon } from "@heroicons/react/24/outline";
 import SocietyNetworkCard from "./society-network-card";
+import type { PublicSociety } from "@/app/lib/societies/public";
 import {
     filterSocieties,
     sortSocieties,
 } from "@/app/lib/societies/selectors";
 import {
     SOCIETY_TYPE_LABELS,
-    type Society,
     type SocietyFilters,
     type SocietyType,
 } from "@/app/lib/societies/types";
@@ -25,7 +25,7 @@ export default function NetworkDirectory({
     categories,
     types,
 }: {
-    societies: Society[];
+    societies: PublicSociety[];
     universities: UniOption[];
     categories: string[];
     types: SocietyType[];
