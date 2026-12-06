@@ -41,11 +41,13 @@ describe("safeHttpUrl", () => {
 describe("TrackedLink", () => {
     const render = (href: string) =>
         renderToStaticMarkup(
-            createElement(
-                TrackedLink,
-                { societyId: "s1", type: "website_click", href, className: "btn" },
-                "Visit",
-            ),
+            createElement(TrackedLink, {
+                societyId: "s1",
+                type: "website_click",
+                href,
+                className: "btn",
+                children: "Visit",
+            }),
         );
 
     it("renders an http(s) url as a link that opens safely", () => {
