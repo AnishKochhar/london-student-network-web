@@ -1,11 +1,13 @@
 "use client";
 
+import { safeHttpUrl } from "@/app/lib/societies/safe-url";
 import type { SocietyInteractionType } from "@/app/lib/societies/types";
 
 /**
  * An external link that records an interaction (via sendBeacon, so it survives
  * navigation) before opening. Inbound analytics only — never sends anything
- * outward. Falls back gracefully if beacon/JSON is unavailable.
+ * outward. Falls back gracefully if beacon/JSON is unavailable. Only http(s)
+ * URLs become links; anything else renders as plain text.
  */
 export default function TrackedLink({
     societyId,
@@ -41,9 +43,12 @@ export default function TrackedLink({
         }
     }
 
+    const safeHref = safeHttpUrl(href);
+    if (!safeHref) return <span className={className}>{children}</span>;
+
     return (
         <a
-            href={href}
+            href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
             onClick={track}
