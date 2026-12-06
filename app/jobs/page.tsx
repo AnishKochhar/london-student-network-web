@@ -10,7 +10,7 @@ import JobsBrowser from "@/app/components/jobs/jobs-browser";
 import { MarketingCtas } from "@/app/components/jobs/marketing-ctas";
 
 export const metadata: Metadata = {
-    title: "Student Jobs & Opportunities | London Student Network",
+    title: "Student Jobs & Opportunities",
     description:
         "Discover internships, graduate roles, placements and part-time work curated for London students. Save opportunities and apply — all in one beautiful place.",
     alternates: { canonical: "/jobs" },
