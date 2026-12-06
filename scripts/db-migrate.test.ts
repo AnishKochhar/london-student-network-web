@@ -1,0 +1,248 @@
+import { mkdir, mkdtemp, rm, writeFile } from "fs/promises";
+import os from "os";
+import path from "path";
+import { Client } from "pg";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+    apply,
+    baseline,
+    loadMigrationFiles,
+    main,
+    plan,
+    stripOuterTransaction,
+} from "./db-migrate";
+
+const TEST_URL = process.env.TEST_DATABASE_URL;
+
+describe("stripOuterTransaction", () => {
+    it("removes a leading BEGIN and trailing COMMIT only", () => {
+        const sql = "-- header\nBEGIN;\nCREATE TABLE a (id int);\nCOMMIT;\n";
+        const out = stripOuterTransaction(sql);
+        expect(out).not.toMatch(/BEGIN/);
+        expect(out).not.toMatch(/COMMIT/);
+        expect(out).toContain("CREATE TABLE a");
+    });
+
+    it("leaves files without an outer transaction alone", () => {
+        const sql = "CREATE TABLE a (id int);\nDO $$\nBEGIN\n  NULL;\nEND $$;\n";
+        expect(stripOuterTransaction(sql)).toBe(sql);
+    });
+});
+
+describe.skipIf(!TEST_URL)("db-migrate against Postgres", () => {
+    let client: Client;
+    let dir: string;
+
+    async function write(name: string, sql: string): Promise<void> {
+        await writeFile(path.join(dir, name), sql);
+    }
+
+    async function tableExists(name: string): Promise<boolean> {
+        const res = await client.query("SELECT to_regclass($1) AS t", [`public.${name}`]);
+        return res.rows[0].t !== null;
+    }
+
+    beforeAll(async () => {
+        const host = new URL(TEST_URL as string).hostname;
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(host)) {
+            throw new Error("TEST_DATABASE_URL must point at a local throwaway database");
+        }
+        client = new Client({ connectionString: TEST_URL });
+        await client.connect();
+    });
+
+    afterAll(async () => {
+        await client?.end();
+    });
+
+    beforeEach(async () => {
+        await client.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+        dir = await mkdtemp(path.join(os.tmpdir(), "migrations-"));
+    });
+
+    afterEach(async () => {
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    it("applies a fresh set in filename order and records it", async () => {
+        await write("002_b.sql", "CREATE TABLE b (id int REFERENCES a(id));");
+        await write("001_a.sql", "CREATE TABLE a (id int PRIMARY KEY);");
+        const files = await loadMigrationFiles(dir);
+        const done = await apply(client, files);
+        expect(done).toEqual(["001_a.sql", "002_b.sql"]);
+        const rows = await client.query("SELECT filename, checksum FROM schema_migrations ORDER BY filename");
+        expect(rows.rows.map((r) => r.filename)).toEqual(["001_a.sql", "002_b.sql"]);
+        expect(rows.rows[0].checksum).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it("plan lists pending files and applies nothing", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        const files = await loadMigrationFiles(dir);
+        const result = await plan(client, files);
+        expect(result.pending.map((f) => f.name)).toEqual(["001_a.sql"]);
+        expect(await tableExists("a")).toBe(false);
+    });
+
+    it("is idempotent on rerun", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        const files = await loadMigrationFiles(dir);
+        await apply(client, files);
+        expect(await apply(client, files)).toEqual([]);
+        const count = await client.query("SELECT count(*)::int AS n FROM schema_migrations");
+        expect(count.rows[0].n).toBe(1);
+    });
+
+    it("picks up only new files on a later run", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        await apply(client, await loadMigrationFiles(dir));
+        await write("002_b.sql", "CREATE TABLE b (id int);");
+        expect(await apply(client, await loadMigrationFiles(dir))).toEqual(["002_b.sql"]);
+    });
+
+    it("refuses when an applied file changed", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        await apply(client, await loadMigrationFiles(dir));
+        await write("001_a.sql", "CREATE TABLE a (id int, extra int);");
+        await write("002_b.sql", "CREATE TABLE b (id int);");
+        const files = await loadMigrationFiles(dir);
+        await expect(apply(client, files)).rejects.toThrow(/checksum mismatch for 001_a.sql/);
+        await expect(plan(client, files)).rejects.toThrow(/checksum mismatch/);
+        expect(await tableExists("b")).toBe(false);
+    });
+
+    it("refuses when an applied file disappeared", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        await apply(client, await loadMigrationFiles(dir));
+        await rm(path.join(dir, "001_a.sql"));
+        await expect(plan(client, await loadMigrationFiles(dir))).rejects.toThrow(/missing/);
+    });
+
+    it("baseline records files up to the target without running them", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        await write("002_b.sql", "CREATE TABLE b (id int);");
+        await write("003_c.sql", "CREATE TABLE c (id int);");
+        const files = await loadMigrationFiles(dir);
+        const recorded = await baseline(client, files, "002_b.sql");
+        expect(recorded).toEqual(["001_a.sql", "002_b.sql"]);
+        expect(await tableExists("a")).toBe(false);
+        expect(await tableExists("b")).toBe(false);
+        expect(await apply(client, files)).toEqual(["003_c.sql"]);
+        expect(await tableExists("c")).toBe(true);
+    });
+
+    it("baseline rejects an unknown target and records nothing", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        const files = await loadMigrationFiles(dir);
+        await expect(baseline(client, files, "009_nope.sql")).rejects.toThrow(/not in the migrations directory/);
+        expect((await plan(client, files)).pending).toHaveLength(1);
+    });
+
+    it("applies a file that has its own BEGIN and COMMIT", async () => {
+        await write("001_a.sql", "-- own transaction\nBEGIN;\nCREATE TABLE a (id int);\nINSERT INTO a VALUES (1);\nCOMMIT;\n");
+        await apply(client, await loadMigrationFiles(dir));
+        expect(await tableExists("a")).toBe(true);
+        const rows = await client.query("SELECT filename FROM schema_migrations");
+        expect(rows.rowCount).toBe(1);
+    });
+
+    it("rolls back a failing file, including its tracking row, and keeps earlier files", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        await write("002_bad.sql", "CREATE TABLE b (id int);\nINSERT INTO missing_table VALUES (1);");
+        await write("003_c.sql", "CREATE TABLE c (id int);");
+        const files = await loadMigrationFiles(dir);
+        await expect(apply(client, files)).rejects.toThrow(/002_bad.sql failed and was rolled back/);
+        expect(await tableExists("a")).toBe(true);
+        expect(await tableExists("b")).toBe(false);
+        expect(await tableExists("c")).toBe(false);
+        const rows = await client.query("SELECT filename FROM schema_migrations");
+        expect(rows.rows.map((r) => r.filename)).toEqual(["001_a.sql"]);
+        await write("002_bad.sql", "CREATE TABLE b (id int);");
+        const fixed = await loadMigrationFiles(dir);
+        await expect(apply(client, fixed)).resolves.toEqual(["002_bad.sql", "003_c.sql"]);
+    });
+
+    it("rolls back a failing file that has its own BEGIN and COMMIT", async () => {
+        await write("001_bad.sql", "BEGIN;\nCREATE TABLE a (id int);\nINSERT INTO missing_table VALUES (1);\nCOMMIT;\n");
+        await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/rolled back/);
+        expect(await tableExists("a")).toBe(false);
+        const rows = await client.query("SELECT 1 FROM schema_migrations");
+        expect(rows.rowCount).toBe(0);
+    });
+
+    describe("preflight", () => {
+        async function writePreflight(name: string, sql: string): Promise<void> {
+            await mkdir(path.join(dir, "preflight"), { recursive: true });
+            await writeFile(path.join(dir, "preflight", name), sql);
+        }
+
+        it("runs after earlier migrations, logs its rows and then applies the file", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            await write("002_b.sql", "CREATE TABLE b (id int);");
+            await writePreflight(
+                "002_b.sql",
+                "SELECT to_regclass('public.a') IS NOT NULL AS ok, 'a' AS table_name;"
+            );
+            const lines: string[] = [];
+            const done = await apply(client, await loadMigrationFiles(dir), (l) => lines.push(l));
+            expect(done).toEqual(["001_a.sql", "002_b.sql"]);
+            expect(lines.some((l) => l.includes("002_b.sql") && l.includes('"ok":true'))).toBe(true);
+        });
+
+        it("stops before the migration and everything after it when a row has ok = false", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            await write("002_b.sql", "CREATE TABLE b (id int);");
+            await write("003_c.sql", "CREATE TABLE c (id int);");
+            await writePreflight("002_b.sql", "SELECT to_regclass('public.nope') IS NOT NULL AS ok;");
+            await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/preflight for 002_b.sql reported ok = false/);
+            expect(await tableExists("a")).toBe(true);
+            expect(await tableExists("b")).toBe(false);
+            expect(await tableExists("c")).toBe(false);
+        });
+
+        it("rejects a preflight that tries to write and applies nothing", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            await writePreflight("001_a.sql", "CREATE TABLE sneaky (id int); SELECT true AS ok;");
+            await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/preflight for 001_a.sql errored/);
+            expect(await tableExists("sneaky")).toBe(false);
+            expect(await tableExists("a")).toBe(false);
+        });
+
+        it("does not treat the preflight folder as a migration", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            await writePreflight("001_a.sql", "SELECT true AS ok;");
+            expect((await loadMigrationFiles(dir)).map((f) => f.name)).toEqual(["001_a.sql"]);
+        });
+    });
+
+    describe("cli", () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it("runs through main and never prints the connection string", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            const out: string[] = [];
+            vi.spyOn(console, "log").mockImplementation((...a) => void out.push(a.join(" ")));
+            vi.spyOn(console, "error").mockImplementation((...a) => void out.push(a.join(" ")));
+            expect(await main(["--dir", dir, "--plan"], { DATABASE_URL: TEST_URL })).toBe(0);
+            expect(await tableExists("a")).toBe(false);
+            expect(await main(["--dir", dir, "--apply"], { DATABASE_URL: TEST_URL })).toBe(0);
+            expect(await tableExists("a")).toBe(true);
+
+            const bad = new URL(TEST_URL as string);
+            bad.password = "wrong-password-xyz";
+            expect(await main(["--dir", dir, "--plan"], { DATABASE_URL: bad.toString() })).toBe(1);
+
+            const printed = out.join("\n");
+            const u = new URL(TEST_URL as string);
+            for (const secret of [TEST_URL as string, u.password, u.host, "wrong-password-xyz"]) {
+                if (secret) expect(printed).not.toContain(secret);
+            }
+        });
+
+        it("fails without DATABASE_URL", async () => {
+            vi.spyOn(console, "error").mockImplementation(() => undefined);
+            expect(await main(["--plan"], {})).toBe(1);
+        });
+    });
+});

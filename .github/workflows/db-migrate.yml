@@ -1,0 +1,124 @@
+name: DB migrate
+
+# The only supported way to change the production schema. The production
+# connection string exists only as the PROD_DATABASE_URL secret. See
+# MIGRATIONS.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "migrations/**"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "plan = list pending, apply = plan then apply, baseline = record files as applied without running them"
+        type: choice
+        options: [plan, apply, baseline]
+        default: plan
+      baseline_to:
+        description: "baseline only: last file to record, for example 016_event_invitations.sql"
+        type: string
+        required: false
+
+concurrency:
+  group: db-migrate
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'apply' }}
+  BASELINE_TO: ${{ inputs.baseline_to }}
+
+jobs:
+  staging:
+    name: Staging
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HAS_STAGING: ${{ secrets.STAGING_DATABASE_URL != '' }}
+    steps:
+      - name: Checkout
+        if: env.HAS_STAGING == 'true'
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        if: env.HAS_STAGING == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        if: env.HAS_STAGING == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        if: env.HAS_STAGING == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Baseline
+        if: env.HAS_STAGING == 'true' && env.MODE == 'baseline'
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: |
+          if [ -z "$BASELINE_TO" ]; then echo "baseline_to is required for mode baseline"; exit 1; fi
+          pnpm db:migrate --baseline "$BASELINE_TO"
+
+      - name: Plan
+        if: env.HAS_STAGING == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: pnpm db:migrate --plan
+
+      - name: Apply
+        if: env.HAS_STAGING == 'true' && env.MODE == 'apply'
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: pnpm db:migrate --apply
+
+  production:
+    name: Production
+    needs: staging
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Baseline
+        if: env.MODE == 'baseline'
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: |
+          if [ -z "$BASELINE_TO" ]; then echo "baseline_to is required for mode baseline"; exit 1; fi
+          pnpm db:migrate --baseline "$BASELINE_TO"
+
+      - name: Plan
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: pnpm db:migrate --plan
+
+      - name: Apply
+        if: env.MODE == 'apply'
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: pnpm db:migrate --apply
