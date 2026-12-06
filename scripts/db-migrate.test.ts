@@ -55,6 +55,23 @@ describe("findTransactionControl", () => {
     });
 });
 
+describe("findTransactionControl scanner edge cases", () => {
+    it("treats a backslash as an escape inside E strings", () => {
+        expect(findTransactionControl("SELECT E'\\'; COMMIT; SELECT 'x';")).toBeUndefined();
+        expect(findTransactionControl("SELECT E'it\\'s'; COMMIT;")).toBe("COMMIT");
+        expect(findTransactionControl("SELECT 'a\\'; COMMIT;")).toBe("COMMIT");
+    });
+
+    it("does not open a dollar quote inside an identifier", () => {
+        expect(findTransactionControl("CREATE TABLE a$x$ (id int); COMMIT; SELECT $x$ y;")).toBe("COMMIT");
+        expect(findTransactionControl("SELECT 1 AS a$b$; COMMIT;")).toBe("COMMIT");
+    });
+
+    it("still reads real dollar quotes after punctuation", () => {
+        expect(findTransactionControl("SELECT($q$ COMMIT; $q$);")).toBeUndefined();
+    });
+});
+
 describe.skipIf(!TEST_URL)("db-migrate against Postgres", () => {
     let client: Client;
     let dir: string;

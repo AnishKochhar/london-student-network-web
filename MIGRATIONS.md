@@ -11,14 +11,18 @@ repository secret can be read by a workflow file pushed on any branch; an
 environment secret is released only to jobs that run on the branches the
 environment allows.
 
-1. Settings, Environments, New environment: `production`. Under Deployment
+1. Settings, Environments, New environment: `prod-db`. Under Deployment
    branches and tags choose "Selected branches and tags" and add `main` only.
    Required reviewers are optional.
 2. Add the secret `PROD_DATABASE_URL` to that environment (never to the
    repository secrets).
-3. Optional staging: create an environment `staging`, also limited to `main`,
+3. Optional staging: create an environment `staging-db`, also limited to `main`,
    with the secret `STAGING_DATABASE_URL`. Without that secret the staging job
    does nothing.
+
+   Do not reuse the `Production` environment that Vercel creates: it has no
+   branch restriction, and environment names are case-insensitive, so
+   `production` would be the same environment.
 4. Use the **direct** Neon connection string (the host has no `-pooler`), which
    is what Neon recommends for schema changes, and end it with
    `?sslmode=verify-full`. Do not use `channel_binding` options you have not
@@ -62,7 +66,7 @@ environment allows.
 
 ## How the job runs
 
-- The jobs use the `staging` and `production` environments and run only on `main`. Actions are pinned by commit SHA, checkout does not persist credentials, and the job uses Node 24.
+- The jobs use the `staging-db` and `prod-db` environments and run only on `main`. Actions are pinned by commit SHA, checkout does not persist credentials, and the job uses Node 24.
 - Triggers: a push to `main` that touches `migrations/**`, or a manual
   `workflow_dispatch` from `main`. Dispatch from any other branch does nothing.
 - One run at a time (`concurrency: db-migrate`). GitHub keeps only one waiting
@@ -129,6 +133,14 @@ TEST_DATABASE_URL=postgres://postgres:scratch@localhost:54329/scratch pnpm test 
 ```
 
 ## Known gaps
+
+- The transaction-control check is a small scanner, not a full SQL parser. It
+  understands comments, quoted strings (including `E'...'` backslash escapes),
+  quoted identifiers and dollar quotes, and skips `$` inside identifiers. The
+  runner's transaction check is the backstop for anything it misses: a file
+  that ends the runner's transaction is not recorded and the run stops, but
+  statements that committed before that point stay committed. Review
+  migrations for stray transaction statements.
 
 - There is no base schema file. The migrations assume tables such as `users`,
   `events`, `tickets` and `event_registrations` already exist, so a brand new

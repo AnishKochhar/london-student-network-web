@@ -97,6 +97,8 @@ export async function runPreflight(
 
 const CONTROL_WORDS = new Set(["BEGIN", "COMMIT", "ROLLBACK", "END", "ABORT", "START"]);
 
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/;
+
 function maskLiteralsAndComments(sql: string): string {
     let out = "";
     let i = 0;
@@ -123,16 +125,18 @@ function maskLiteralsAndComments(sql: string): string {
             i = j;
         } else if (rest[0] === "'" || rest[0] === '"') {
             const quote = rest[0];
+            const escapes = quote === "'" && /[eE]/.test(sql[i - 1] ?? "") && !IDENTIFIER_CHAR.test(sql[i - 2] ?? "");
             let j = i + 1;
             while (j < sql.length) {
-                if (sql[j] === quote) {
+                if (escapes && sql[j] === "\\") j += 2;
+                else if (sql[j] === quote) {
                     if (sql[j + 1] === quote) j += 2;
                     else break;
                 } else j++;
             }
             out += " ";
             i = j + 1;
-        } else if ((m = rest.match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/))) {
+        } else if (!IDENTIFIER_CHAR.test(sql[i - 1] ?? "") && (m = rest.match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/))) {
             const end = sql.indexOf(m[0], i + m[0].length);
             out += " ";
             i = end === -1 ? sql.length : end + m[0].length;
