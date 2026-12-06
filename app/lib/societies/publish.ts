@@ -76,7 +76,9 @@ function candidateToDraft(candidate: SocietyImportCandidate): SocietyDraft {
         membershipUrl: ext.membershipUrl ?? candidate.rawMembershipUrl ?? null,
         websiteUrl: ext.websiteUrl ?? null,
         instagramUrl: ext.instagramUrl ?? null,
-        publicContactEmail: ext.publicContactEmail ?? candidate.rawEmail ?? null,
+        // CRM (outreach sheet) emails are admin-only: they go to contactEmails
+        // and never into the public contact field.
+        publicContactEmail: ext.publicContactEmail ?? null,
         contactEmails: candidate.rawEmail ? [candidate.rawEmail] : [],
         tags: ext.tags ?? [],
         memberCount: ext.memberCount ?? null,

@@ -131,8 +131,8 @@ function candidateToIncoming(c: SocietyImportCandidate): Partial<Society> {
         suProfileUrl: c.extractedData?.suProfileUrl ?? c.rawSuProfileUrl ?? null,
         membershipUrl: c.extractedData?.membershipUrl ?? c.rawMembershipUrl ?? null,
         instagramUrl: c.extractedData?.instagramUrl ?? null,
-        publicContactEmail:
-            c.extractedData?.publicContactEmail ?? c.rawEmail ?? null,
+        // CRM emails stay admin-only (contactEmails), never the public field.
+        publicContactEmail: c.extractedData?.publicContactEmail ?? null,
         contactEmails: c.rawEmail ? [c.rawEmail] : [],
     };
 }
