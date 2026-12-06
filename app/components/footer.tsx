@@ -42,6 +42,9 @@ export default function Footer() {
                 callback: handleTurnstileCallback,
                 "error-callback": () => {
                     setTurnstileToken(null);
+                    if (window.turnstile && turnstileWidgetId.current) {
+                        window.turnstile.reset(turnstileWidgetId.current);
+                    }
                     if (pendingEmail.current) {
                         pendingEmail.current = null;
                         setErrorMessage(VERIFY_RETRY_MESSAGE);
@@ -132,6 +135,13 @@ export default function Footer() {
         }
 
         setStatus("loading");
+
+        if (turnstileToken) {
+            // Widget already produced a token (e.g. an automatic retry after an error)
+            await submitNewsletter(email, turnstileToken);
+            return;
+        }
+
         pendingEmail.current = email;
         // Execute uses the callback from render(), not a new one
         window.turnstile.execute(turnstileWidgetId.current);

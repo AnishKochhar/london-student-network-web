@@ -79,6 +79,9 @@ export default function ContactPage() {
                 callback: handleTurnstileCallback,
                 "error-callback": () => {
                     setTurnstileToken(null);
+                    if (window.turnstile && turnstileWidgetId.current) {
+                        window.turnstile.reset(turnstileWidgetId.current);
+                    }
                     if (pendingFormData.current) {
                         pendingFormData.current = null;
                         setStatus(VERIFY_RETRY_MESSAGE);
@@ -187,6 +190,13 @@ export default function ContactPage() {
 
         if (!window.turnstile || !turnstileWidgetId.current) {
             setStatus(VERIFY_NOT_READY_MESSAGE);
+            return;
+        }
+
+        if (turnstileToken) {
+            // Widget already produced a token (e.g. an automatic retry after an error)
+            setStatus("Sending...");
+            await submitForm(data, turnstileToken);
             return;
         }
 
