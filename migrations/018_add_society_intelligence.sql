@@ -20,16 +20,15 @@
 --
 -- The whole file runs in ONE transaction: it either creates everything or
 -- nothing, so a failure part-way cannot leave a half-built schema behind.
+-- Applied by the migration runner (pnpm db:migrate), which first runs
+-- migrations/preflight/018_add_society_intelligence.sql: a read-only check that
+-- none of the 10 tables exists yet (every row must have ok = true).
 --
--- Before applying, run the read-only check and confirm every row says
--- "exists = false":
---   psql "$POSTGRES_URL" -f scripts/preflight-018-society-tables.sql
---
--- Apply manually (same convention as migrations 002–017), e.g.:
---   psql -v ON_ERROR_STOP=1 "$POSTGRES_URL" -f migrations/018_add_society_intelligence.sql
---   (or: POSTGRES_URL=... pnpm tsx scripts/apply-society-migration.ts --apply)
+-- The only existing table touched is users (foreign keys from
+-- society_interactions and saved_societies), so wait at most 5s for its lock.
 
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---------------------------------------------------------------------------
 -- Universities (stable TEXT slug ids so seed mode and DB mode agree)

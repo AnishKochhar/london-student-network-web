@@ -3,7 +3,7 @@ import { NextResponse, NextRequest } from "next/server";
 import sendSendGridEmail from "@/app/lib/config/private/sendgrid";
 import ContactFormEmail from "@/app/components/templates/contact-form-email";
 import ContactFormEmailFallback from "@/app/components/templates/contact-form-email-fallback";
-import { verifyFormToken, checkRateLimit, getClientIP, verifyTurnstile } from "@/app/lib/spam-protection";
+import { verifyFormToken, checkRateLimit, getClientIP, verifyTurnstile, TURNSTILE_REJECTION_MESSAGE } from "@/app/lib/spam-protection";
 
 export async function POST(request: NextRequest) {
     try {
@@ -27,16 +27,13 @@ export async function POST(request: NextRequest) {
 
         if (!turnstileResult.success) {
             if (!turnstileResult.fallbackAllowed) {
-                // Turnstile explicitly rejected (likely a bot)
-                console.log(`[CONTACT-SPAM] Turnstile rejected from IP: ${clientIP} - Reason: ${turnstileResult.reason}`);
                 return NextResponse.json(
-                    { message: "Verification failed. Please try again." },
+                    { message: TURNSTILE_REJECTION_MESSAGE, code: turnstileResult.code },
                     { status: 400 },
                 );
             }
 
             // Fallback mode: use time-based validation
-            console.log(`[CONTACT-SPAM] Turnstile fallback for IP: ${clientIP} - Reason: ${turnstileResult.reason}`);
 
             if (!formToken) {
                 console.log(`[CONTACT-SPAM] Missing form token from IP: ${clientIP}`);

@@ -1,6 +1,6 @@
 import { insertContactForm } from "@/app/lib/data";
 import { NextResponse, NextRequest } from "next/server";
-import { getClientIP, verifyTurnstile } from "@/app/lib/spam-protection";
+import { getClientIP, verifyTurnstile, TURNSTILE_REJECTION_MESSAGE } from "@/app/lib/spam-protection";
 
 // Separate rate limiting for newsletter (simpler, in-memory)
 const newsletterRateLimitStore = new Map<string, { count: number; windowStart: number }>();
@@ -54,17 +54,13 @@ export async function POST(request: NextRequest) {
         const turnstileResult = await verifyTurnstile(turnstileToken, clientIP);
 
         if (!turnstileResult.success && !turnstileResult.fallbackAllowed) {
-            console.log(`[NEWSLETTER-SPAM] Turnstile rejected from IP: ${clientIP} - Reason: ${turnstileResult.reason}`);
             return NextResponse.json(
-                { message: "Verification failed. Please try again." },
+                { message: TURNSTILE_REJECTION_MESSAGE, code: turnstileResult.code },
                 { status: 400 },
             );
         }
 
         // If Turnstile is in fallback mode, we still allow (newsletter is lower risk)
-        if (!turnstileResult.success && turnstileResult.fallbackAllowed) {
-            console.log(`[NEWSLETTER] Turnstile fallback for IP: ${clientIP} - allowing newsletter signup`);
-        }
 
         if (!email) {
             return NextResponse.json(
