@@ -18,9 +18,18 @@
 -- only ever hold drafts/previews — send_disabled is NOT NULL DEFAULT true with a
 -- CHECK that pins it true, so a "sent" invite can never be recorded here.
 --
+-- The whole file runs in ONE transaction: it either creates everything or
+-- nothing, so a failure part-way cannot leave a half-built schema behind.
+--
+-- Before applying, run the read-only check and confirm every row says
+-- "exists = false":
+--   psql "$POSTGRES_URL" -f scripts/preflight-018-society-tables.sql
+--
 -- Apply manually (same convention as migrations 002–017), e.g.:
---   psql "$POSTGRES_URL" -f migrations/018_add_society_intelligence.sql
---   (or: pnpm tsx scripts/apply-society-migration.ts)
+--   psql -v ON_ERROR_STOP=1 "$POSTGRES_URL" -f migrations/018_add_society_intelligence.sql
+--   (or: POSTGRES_URL=... pnpm tsx scripts/apply-society-migration.ts --apply)
+
+BEGIN;
 
 -- ---------------------------------------------------------------------------
 -- Universities (stable TEXT slug ids so seed mode and DB mode agree)
@@ -272,3 +281,5 @@ VALUES
     ('imperial', 'Imperial College London', 'Imperial', 'imperial', 'London', 'United Kingdom', 'https://www.imperial.ac.uk', 'https://www.imperialcollegeunion.org', 'https://www.imperialcollegeunion.org/activities/a-to-z', true),
     ('qmul', 'Queen Mary University of London', 'QMUL', 'qmul', 'London', 'United Kingdom', 'https://www.qmul.ac.uk', 'https://www.qmsu.org', 'https://www.qmsu.org/groups', true)
 ON CONFLICT (id) DO NOTHING;
+
+COMMIT;
