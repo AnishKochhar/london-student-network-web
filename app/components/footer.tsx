@@ -15,10 +15,14 @@ import { motion, useInView } from "framer-motion";
 
 // Turnstile site key
 const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+const VERIFY_RETRY_MESSAGE = "We couldn't verify that you're human. Please try again.";
+const VERIFY_NOT_READY_MESSAGE = "Verification is still loading. Please wait a moment and try again.";
+const SUBSCRIBE_FAILED_MESSAGE = "Failed to subscribe. Try again.";
 
 export default function Footer() {
     const [email, setEmail] = useState("");
     const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
+    const [errorMessage, setErrorMessage] = useState(SUBSCRIBE_FAILED_MESSAGE);
     const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
     const [turnstileLoaded, setTurnstileLoaded] = useState(false);
     const turnstileWidgetId = useRef<string | null>(null);
@@ -36,7 +40,14 @@ export default function Footer() {
             turnstileWidgetId.current = window.turnstile.render(turnstileContainerRef.current, {
                 sitekey: TURNSTILE_SITE_KEY,
                 callback: handleTurnstileCallback,
-                "error-callback": () => setTurnstileToken(null),
+                "error-callback": () => {
+                    setTurnstileToken(null);
+                    if (pendingEmail.current) {
+                        pendingEmail.current = null;
+                        setErrorMessage(VERIFY_RETRY_MESSAGE);
+                        setStatus("error");
+                    }
+                },
                 "expired-callback": () => setTurnstileToken(null),
                 execution: "execute",
                 appearance: "execute",
@@ -76,12 +87,19 @@ export default function Footer() {
                 resetTurnstile();
                 setTimeout(() => setStatus("idle"), 3000);
             } else {
+                const errorData = await response.json().catch(() => ({}));
+                setErrorMessage(
+                    response.status === 400 && typeof errorData.code === "string"
+                        ? VERIFY_RETRY_MESSAGE
+                        : SUBSCRIBE_FAILED_MESSAGE,
+                );
                 setStatus("error");
                 resetTurnstile();
-                setTimeout(() => setStatus("idle"), 3000);
+                setTimeout(() => setStatus("idle"), 5000);
             }
         } catch (error) {
             console.error("Error submitting the form:", error);
+            setErrorMessage(SUBSCRIBE_FAILED_MESSAGE);
             setStatus("error");
             resetTurnstile();
             setTimeout(() => setStatus("idle"), 3000);
@@ -98,16 +116,25 @@ export default function Footer() {
 
     const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
+
+        if (!TURNSTILE_SITE_KEY) {
+            // Turnstile not configured (local development)
+            setStatus("loading");
+            await submitNewsletter(email, null);
+            return;
+        }
+
+        if (!window.turnstile || !turnstileWidgetId.current) {
+            setErrorMessage(VERIFY_NOT_READY_MESSAGE);
+            setStatus("error");
+            setTimeout(() => setStatus("idle"), 5000);
+            return;
+        }
+
         setStatus("loading");
         pendingEmail.current = email;
-
-        if (window.turnstile && turnstileWidgetId.current && TURNSTILE_SITE_KEY) {
-            // Execute uses the callback from render(), not a new one
-            window.turnstile.execute(turnstileWidgetId.current);
-        } else {
-            // Fallback if Turnstile not available
-            await submitNewsletter(email, null);
-        }
+        // Execute uses the callback from render(), not a new one
+        window.turnstile.execute(turnstileWidgetId.current);
     };
 
     return (
@@ -165,7 +192,7 @@ export default function Footer() {
                                 <p className="text-green-400 text-sm">Subscribed successfully!</p>
                             )}
                             {status === "error" && (
-                                <p className="text-red-400 text-sm">Failed to subscribe. Try again.</p>
+                                <p className="text-red-400 text-sm">{errorMessage}</p>
                             )}
                         </form>
                         <div className="absolute -right-4 top-0 h-24 w-24 rounded-full bg-primary/10 blur-2xl" />
