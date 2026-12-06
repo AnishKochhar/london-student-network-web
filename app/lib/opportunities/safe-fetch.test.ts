@@ -31,6 +31,8 @@ describe("isBlockedIp", () => {
         "10.1.2.3",
         "100.64.0.1",
         "127.0.0.1",
+        "198.18.0.1",
+        "198.19.255.255",
         "169.254.169.254",
         "172.16.0.1",
         "172.31.255.255",
@@ -53,7 +55,7 @@ describe("isBlockedIp", () => {
         expect(isBlockedIp(ip)).toBe(true);
     });
 
-    it.each(["8.8.8.8", "1.1.1.1", "172.32.0.1", "100.63.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"])(
+    it.each(["8.8.8.8", "1.1.1.1", "172.32.0.1", "100.63.0.1", "198.17.255.255", "198.20.0.0", "2606:4700:4700::1111", "::ffff:8.8.8.8"])(
         "allows %s",
         (ip) => {
             expect(isBlockedIp(ip)).toBe(false);
@@ -115,6 +117,26 @@ describe("safeFetch", () => {
         const { finalUrl } = await safeFetch("https://example.com/a");
         expect(finalUrl).toBe("https://example.org/b");
         expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("switches to GET and drops the body on a 303 redirect", async () => {
+        fetchMock
+            .mockResolvedValueOnce(redirect("https://example.com/done", 303))
+            .mockResolvedValueOnce(new Response("ok", { status: 200 }));
+        await safeFetch("https://example.com/a", { method: "POST", body: "{}" });
+        expect(fetchMock.mock.calls[0][1].method).toBe("POST");
+        expect(fetchMock.mock.calls[0][1].body).toBe("{}");
+        expect(fetchMock.mock.calls[1][1].method).toBe("GET");
+        expect(fetchMock.mock.calls[1][1].body).toBeUndefined();
+    });
+
+    it("keeps the method and body on a 307 redirect", async () => {
+        fetchMock
+            .mockResolvedValueOnce(redirect("https://example.com/again", 307))
+            .mockResolvedValueOnce(new Response("ok", { status: 200 }));
+        await safeFetch("https://example.com/a", { method: "POST", body: "{}" });
+        expect(fetchMock.mock.calls[1][1].method).toBe("POST");
+        expect(fetchMock.mock.calls[1][1].body).toBe("{}");
     });
 
     it("blocks a redirect to 127.0.0.1", async () => {
