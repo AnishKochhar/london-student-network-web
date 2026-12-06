@@ -57,7 +57,7 @@ async function readPreflight(dir: string, name: string): Promise<string | undefi
 /**
  * Runs migrations/preflight/<same-name>.sql in a READ ONLY transaction that is
  * always rolled back. Result rows are printed as given, so a preflight should
- * select only table names and booleans. Any row whose `ok` column is false
+ * select only table names and booleans. Any row whose `ok` column is not true
  * stops the run before the migration is applied.
  */
 export async function runPreflight(
@@ -66,6 +66,13 @@ export async function runPreflight(
     log: (line: string) => void = () => {}
 ): Promise<void> {
     if (!file.preflight) return;
+    const control = findTransactionControl(file.preflight);
+    if (control) {
+        throw new MigrationError(
+            `preflight for ${file.name} contains a top-level ${control} statement. ` +
+                `Preflights run inside the runner's READ ONLY transaction and must not control it.`
+        );
+    }
     let failed = false;
     await client.query("BEGIN READ ONLY");
     try {
@@ -74,7 +81,7 @@ export async function runPreflight(
         for (const result of results) {
             for (const row of result.rows) {
                 log(`check  ${file.name} ${JSON.stringify(row)}`);
-                if ("ok" in row && row.ok === false) failed = true;
+                if ("ok" in row && row.ok !== true) failed = true;
             }
         }
     } catch (err) {
@@ -84,19 +91,78 @@ export async function runPreflight(
         await client.query("ROLLBACK").catch(() => undefined);
     }
     if (failed) {
-        throw new MigrationError(`preflight for ${file.name} reported ok = false, nothing was applied`);
+        throw new MigrationError(`preflight for ${file.name} reported a row where ok is not true, nothing was applied`);
     }
 }
 
-const BEGIN_LINE = /^\s*(BEGIN|START\s+TRANSACTION)\s*;\s*$/i;
-const COMMIT_LINE = /^\s*COMMIT\s*;\s*$/i;
+const CONTROL_WORDS = new Set(["BEGIN", "COMMIT", "ROLLBACK", "END", "ABORT", "START"]);
+
+function maskLiteralsAndComments(sql: string): string {
+    let out = "";
+    let i = 0;
+    while (i < sql.length) {
+        const rest = sql.slice(i);
+        let m: RegExpMatchArray | null;
+        if ((m = rest.match(/^--[^\n]*/))) {
+            out += " ";
+            i += m[0].length;
+        } else if (rest.startsWith("/*")) {
+            let depth = 0;
+            let j = i;
+            while (j < sql.length) {
+                if (sql.startsWith("/*", j)) {
+                    depth++;
+                    j += 2;
+                } else if (sql.startsWith("*/", j)) {
+                    depth--;
+                    j += 2;
+                    if (depth === 0) break;
+                } else j++;
+            }
+            out += " ";
+            i = j;
+        } else if (rest[0] === "'" || rest[0] === '"') {
+            const quote = rest[0];
+            let j = i + 1;
+            while (j < sql.length) {
+                if (sql[j] === quote) {
+                    if (sql[j + 1] === quote) j += 2;
+                    else break;
+                } else j++;
+            }
+            out += " ";
+            i = j + 1;
+        } else if ((m = rest.match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/))) {
+            const end = sql.indexOf(m[0], i + m[0].length);
+            out += " ";
+            i = end === -1 ? sql.length : end + m[0].length;
+        } else {
+            out += sql[i];
+            i++;
+        }
+    }
+    return out;
+}
+
+/** The first transaction-control keyword that starts a top-level statement, if any. */
+export function findTransactionControl(sql: string): string | undefined {
+    for (const statement of maskLiteralsAndComments(sql).split(";")) {
+        const word = statement.trim().split(/\s+/)[0]?.toUpperCase();
+        if (word && CONTROL_WORDS.has(word)) return word;
+    }
+    return undefined;
+}
+
+const BEGIN_LINE = /^\s*(BEGIN|START\s+TRANSACTION)(\s+(TRANSACTION|WORK))?\s*;\s*$/i;
+const COMMIT_LINE = /^\s*COMMIT(\s+(TRANSACTION|WORK))?\s*;\s*$/i;
 const IGNORABLE_LINE = /^\s*(--.*)?$/;
 
 /**
  * The runner wraps every file in its own transaction. A file that opens with
  * its own BEGIN and closes with COMMIT would end that transaction early and
- * leave the tracking insert outside it, so those two outer statements are
- * removed. Only a leading BEGIN and a trailing COMMIT are touched.
+ * leave the tracking insert outside it, so exactly one leading BEGIN and one
+ * trailing COMMIT are accepted as a wrapper and removed. Any other top-level
+ * transaction control is rejected by assertNoTransactionControl.
  */
 export function stripOuterTransaction(sql: string): string {
     const lines = sql.split("\n");
@@ -114,6 +180,21 @@ export function stripOuterTransaction(sql: string): string {
         lines[last] = "";
     }
     return lines.join("\n");
+}
+
+export function bodyOf(file: MigrationFile): string {
+    return stripOuterTransaction(file.sql);
+}
+
+function assertNoTransactionControl(file: MigrationFile): void {
+    const word = findTransactionControl(bodyOf(file));
+    if (word) {
+        throw new MigrationError(
+            `${file.name} contains a top-level ${word} statement. The runner runs each file in its own ` +
+                `transaction, so remove it (a single leading BEGIN and a single trailing COMMIT are accepted ` +
+                `as a wrapper and stripped).`
+        );
+    }
 }
 
 async function ensureTrackingTable(client: Client): Promise<void> {
@@ -151,10 +232,9 @@ export function buildPlan(files: MigrationFile[], applied: AppliedMigration[]): 
         }
         appliedNames.add(row.filename);
     }
-    return {
-        applied: [...appliedNames].sort(),
-        pending: files.filter((f) => !appliedNames.has(f.name)),
-    };
+    const pending = files.filter((f) => !appliedNames.has(f.name));
+    pending.forEach(assertNoTransactionControl);
+    return { applied: [...appliedNames].sort(), pending };
 }
 
 export interface PlanOptions {
@@ -185,6 +265,11 @@ export async function plan(
     return buildPlan(files, await readApplied(client));
 }
 
+async function currentXid(client: Client): Promise<string> {
+    const res = await client.query("SELECT txid_current()::text AS xid");
+    return res.rows[0].xid;
+}
+
 export async function apply(
     client: Client,
     files: MigrationFile[],
@@ -207,7 +292,13 @@ export async function apply(
                 log(`skip   ${file.name} (applied by another run)`);
                 continue;
             }
-            await client.query(stripOuterTransaction(file.sql));
+            const before = await currentXid(client);
+            await client.query(bodyOf(file));
+            if ((await currentXid(client)) !== before) {
+                throw new MigrationError(
+                    `${file.name} ended the runner's transaction early, so it was not recorded`
+                );
+            }
             await client.query(
                 `INSERT INTO ${TRACKING_TABLE} (filename, checksum) VALUES ($1, $2)`,
                 [file.name, file.checksum]
@@ -233,40 +324,42 @@ export async function baseline(
     if (!files.some((f) => f.name === upTo)) {
         throw new MigrationError(`baseline target ${upTo} is not in the migrations directory`);
     }
-    const { pending } = await plan(client, files);
-    const toRecord = pending.filter((f) => f.name <= upTo);
+    await ensureTrackingTable(client);
     await client.query("BEGIN");
     try {
         await client.query("SELECT pg_advisory_xact_lock($1)", [LOCK_KEY]);
+        const existing = await client.query(`SELECT count(*)::int AS n FROM ${TRACKING_TABLE}`);
+        if (existing.rows[0].n > 0) {
+            throw new MigrationError(
+                `${TRACKING_TABLE} already has ${existing.rows[0].n} row(s). Baseline is a one-time step on a ` +
+                    `database with nothing recorded; running it again could skip real migrations. Nothing was changed.`
+            );
+        }
+        const toRecord = files.filter((f) => f.name <= upTo);
         for (const file of toRecord) {
             await client.query(
-                `INSERT INTO ${TRACKING_TABLE} (filename, checksum) VALUES ($1, $2)
-                 ON CONFLICT (filename) DO NOTHING`,
+                `INSERT INTO ${TRACKING_TABLE} (filename, checksum) VALUES ($1, $2)`,
                 [file.name, file.checksum]
             );
             log(`record ${file.name}`);
         }
         await client.query("COMMIT");
+        return toRecord.map((f) => f.name);
     } catch (err) {
         await client.query("ROLLBACK").catch(() => undefined);
         throw err;
     }
-    return toRecord.map((f) => f.name);
 }
 
 function scrub(message: string, url: string): string {
     const secrets = new Set<string>([url]);
     try {
         const u = new URL(url);
-        for (const part of [
-            u.password,
-            decodeURIComponent(u.password),
-            u.username,
-            u.host,
-            u.hostname,
-            u.pathname.replace(/^\//, ""),
-        ]) {
+        for (const part of [u.password, decodeURIComponent(u.password)]) {
             if (part) secrets.add(part);
+        }
+        for (const part of [u.username, u.host, u.hostname, u.pathname.replace(/^\//, "")]) {
+            if (part.length >= 4) secrets.add(part);
         }
     } catch {
         // an unparseable URL is still removed whole

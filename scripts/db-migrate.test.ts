@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
     apply,
     baseline,
+    findTransactionControl,
     loadMigrationFiles,
     main,
     plan,
@@ -26,6 +27,31 @@ describe("stripOuterTransaction", () => {
     it("leaves files without an outer transaction alone", () => {
         const sql = "CREATE TABLE a (id int);\nDO $$\nBEGIN\n  NULL;\nEND $$;\n";
         expect(stripOuterTransaction(sql)).toBe(sql);
+    });
+});
+
+describe("findTransactionControl", () => {
+    it("finds top-level transaction statements in any case", () => {
+        expect(findTransactionControl("CREATE TABLE a (id int);\nrollback;")).toBe("ROLLBACK");
+        expect(findTransactionControl("SELECT 1; COMMIT AND CHAIN;")).toBe("COMMIT");
+        expect(findTransactionControl("SELECT 1;\nEND;")).toBe("END");
+        expect(findTransactionControl("START TRANSACTION; SELECT 1;")).toBe("START");
+        expect(findTransactionControl("ABORT;")).toBe("ABORT");
+    });
+
+    it("ignores the same words inside comments, strings, identifiers and function bodies", () => {
+        const sql = [
+            "-- COMMIT;",
+            "/* ROLLBACK; /* nested */ COMMIT; */",
+            "COMMENT ON TABLE a IS 'BEGIN; COMMIT;';",
+            'CREATE TABLE "end" (commit_at timestamptz, begin_at timestamptz);',
+            "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $fn$",
+            "BEGIN",
+            "  PERFORM 1;",
+            "END; $fn$;",
+            "DO $$ BEGIN NULL; END $$;",
+        ].join("\n");
+        expect(findTransactionControl(sql)).toBeUndefined();
     });
 });
 
@@ -137,6 +163,84 @@ describe.skipIf(!TEST_URL)("db-migrate against Postgres", () => {
         expect((await plan(client, files)).pending).toHaveLength(1);
     });
 
+    it("baseline refuses when schema_migrations already has rows and changes nothing", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        await write("002_b.sql", "CREATE TABLE b (id int);");
+        await write("003_c.sql", "CREATE TABLE c (id int);");
+        const files = await loadMigrationFiles(dir);
+        await baseline(client, files, "001_a.sql");
+        await apply(client, files.slice(0, 2));
+        await expect(baseline(client, files, "003_c.sql")).rejects.toThrow(/already has 2 row/);
+        const rows = await client.query("SELECT filename FROM schema_migrations ORDER BY filename");
+        expect(rows.rows.map((r) => r.filename)).toEqual(["001_a.sql", "002_b.sql"]);
+        expect((await plan(client, files)).pending.map((f) => f.name)).toEqual(["003_c.sql"]);
+    });
+
+    it("baseline refuses a second run through the CLI", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        await write("002_b.sql", "CREATE TABLE b (id int);");
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const env = { DATABASE_URL: TEST_URL };
+        expect(await main(["--dir", dir, "--baseline", "001_a.sql"], env)).toBe(0);
+        expect(await main(["--dir", dir, "--baseline", "002_b.sql"], env)).toBe(1);
+        vi.restoreAllMocks();
+        const rows = await client.query("SELECT filename FROM schema_migrations");
+        expect(rows.rows.map((r) => r.filename)).toEqual(["001_a.sql"]);
+    });
+
+    describe.each([
+        ["a trailing ROLLBACK", "CREATE TABLE a1 (id int);\nROLLBACK;\n", "ROLLBACK"],
+        ["a COMMIT in the middle", "CREATE TABLE a1 (id int);\nCOMMIT;\nCREATE TABLE a2 (id int);\n", "COMMIT"],
+        ["a second BEGIN", "BEGIN;\nCREATE TABLE a1 (id int);\nBEGIN;\nCREATE TABLE a2 (id int);\nCOMMIT;\n", "BEGIN"],
+        ["a BEGIN without a COMMIT", "BEGIN;\nCREATE TABLE a1 (id int);\n", "BEGIN"],
+        ["a trailing END", "CREATE TABLE a1 (id int);\nEND;\n", "END"],
+        ["a wrapper followed by more statements", "BEGIN;\nCREATE TABLE a1 (id int);\nCOMMIT;\nCREATE TABLE a2 (id int);\n", "BEGIN"],
+    ])("transaction control: %s", (_label, sql, word) => {
+        it("is rejected by plan and apply with a clear error, and applies nothing", async () => {
+            await write("001_ok.sql", "CREATE TABLE ok1 (id int);");
+            await write("002_bad.sql", sql);
+            const files = await loadMigrationFiles(dir);
+            await expect(plan(client, files)).rejects.toThrow(
+                new RegExp(`002_bad.sql contains a top-level ${word} statement`)
+            );
+            await expect(apply(client, files)).rejects.toThrow(/top-level/);
+            expect(await tableExists("ok1")).toBe(false);
+            expect(await tableExists("a1")).toBe(false);
+            expect(await tableExists("a2")).toBe(false);
+            const rows = await client.query("SELECT 1 FROM schema_migrations");
+            expect(rows.rowCount).toBe(0);
+        });
+    });
+
+    it("accepts exactly one leading BEGIN and one trailing COMMIT as a wrapper", async () => {
+        await write("001_a.sql", "-- wrapped\nBEGIN;\nCREATE TABLE a (id int);\nCOMMIT;\n");
+        await write("002_b.sql", "begin transaction;\nCREATE TABLE b (id int);\ncommit;\n");
+        expect(await apply(client, await loadMigrationFiles(dir))).toEqual(["001_a.sql", "002_b.sql"]);
+        expect(await tableExists("a")).toBe(true);
+        expect(await tableExists("b")).toBe(true);
+    });
+
+    it("does not record a file that ended the runner's transaction behind the scanner's back", async () => {
+        await write("001_a.sql", "CREATE TABLE a (id int);");
+        const files = await loadMigrationFiles(dir);
+        const sneaky = new Proxy(client, {
+            get(target, prop, receiver) {
+                if (prop === "query") {
+                    return (sql: unknown, ...rest: unknown[]) =>
+                        (target.query as (...a: unknown[]) => unknown)(
+                            sql === files[0].sql ? "COMMIT; CREATE TABLE a (id int);" : sql,
+                            ...rest
+                        );
+                }
+                return Reflect.get(target, prop, receiver);
+            },
+        });
+        await expect(apply(sneaky, files)).rejects.toThrow(/ended the runner's transaction early/);
+        const rows = await client.query("SELECT 1 FROM schema_migrations");
+        expect(rows.rowCount).toBe(0);
+    });
+
     it("applies a file that has its own BEGIN and COMMIT", async () => {
         await write("001_a.sql", "-- own transaction\nBEGIN;\nCREATE TABLE a (id int);\nINSERT INTO a VALUES (1);\nCOMMIT;\n");
         await apply(client, await loadMigrationFiles(dir));
@@ -235,7 +339,7 @@ describe.skipIf(!TEST_URL)("db-migrate against Postgres", () => {
             await write("002_b.sql", "CREATE TABLE b (id int);");
             await write("003_c.sql", "CREATE TABLE c (id int);");
             await writePreflight("002_b.sql", "SELECT to_regclass('public.nope') IS NOT NULL AS ok;");
-            await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/preflight for 002_b.sql reported ok = false/);
+            await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/preflight for 002_b.sql reported a row where ok is not true/);
             expect(await tableExists("a")).toBe(true);
             expect(await tableExists("b")).toBe(false);
             expect(await tableExists("c")).toBe(false);
@@ -246,6 +350,21 @@ describe.skipIf(!TEST_URL)("db-migrate against Postgres", () => {
             await writePreflight("001_a.sql", "CREATE TABLE sneaky (id int); SELECT true AS ok;");
             await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/preflight for 001_a.sql errored/);
             expect(await tableExists("sneaky")).toBe(false);
+            expect(await tableExists("a")).toBe(false);
+        });
+
+        it("treats a row without ok = true as a failure", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            await writePreflight("001_a.sql", "SELECT NULL::boolean AS ok;");
+            await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/ok is not true/);
+            expect(await tableExists("a")).toBe(false);
+        });
+
+        it("rejects a preflight that tries to end the read only transaction", async () => {
+            await write("001_a.sql", "CREATE TABLE a (id int);");
+            await writePreflight("001_a.sql", "COMMIT; CREATE TABLE escaped (id int); SELECT true AS ok;");
+            await expect(apply(client, await loadMigrationFiles(dir))).rejects.toThrow(/top-level COMMIT/);
+            expect(await tableExists("escaped")).toBe(false);
             expect(await tableExists("a")).toBe(false);
         });
 
