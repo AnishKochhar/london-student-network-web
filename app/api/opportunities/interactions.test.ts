@@ -14,7 +14,8 @@ vi.mock("@/app/lib/opportunities/mutations", () => ({
     trackInteraction: (p: unknown) => trackInteraction(p),
 }));
 
-import { POST, MAX_BODY_BYTES } from "./[id]/interactions/route";
+import { POST } from "./[id]/interactions/route";
+import { MAX_BODY_BYTES } from "@/app/lib/opportunities/interaction-limits";
 import { rateLimitConfigs } from "@/app/lib/rate-limit";
 
 let ipCounter = 0;
@@ -69,6 +70,21 @@ describe("POST /api/opportunities/[id]/interactions", () => {
             metadata: { blob: "x".repeat(MAX_BODY_BYTES + 1) },
         });
         expect(res.status).toBe(413);
+        expect(trackInteraction).not.toHaveBeenCalled();
+    });
+
+    it("rejects on Content-Length before reading the body", async () => {
+        const text = vi.fn();
+        const req = {
+            headers: new Headers({
+                "x-forwarded-for": freshIp(),
+                "content-length": String(MAX_BODY_BYTES + 1),
+            }),
+            text,
+        } as unknown as Request;
+        const res = await POST(req, { params: Promise.resolve({ id: "opp-1" }) });
+        expect(res.status).toBe(413);
+        expect(text).not.toHaveBeenCalled();
         expect(trackInteraction).not.toHaveBeenCalled();
     });
 

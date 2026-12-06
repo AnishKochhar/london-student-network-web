@@ -6,9 +6,14 @@ import type { OpportunityInteractionType } from "@/app/lib/opportunities/types";
 import {
     createRateLimitResponse,
     getRateLimitIdentifier,
-    rateLimit,
     rateLimitConfigs,
 } from "@/app/lib/rate-limit";
+import { consumeRateLimit } from "@/app/lib/opportunities/shared-rate-limit";
+import {
+    MAX_BODY_BYTES,
+    MAX_METADATA_KEYS,
+    MAX_METADATA_STRING,
+} from "@/app/lib/opportunities/interaction-limits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,9 +27,6 @@ const ALLOWED: OpportunityInteractionType[] = [
     // save/unsave are recorded by the save endpoint
 ];
 
-export const MAX_BODY_BYTES = 2048;
-const MAX_METADATA_KEYS = 8;
-const MAX_METADATA_STRING = 200;
 const METADATA_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
 
 type Params = { params: Promise<{ id: string }> };
@@ -57,12 +59,12 @@ function sanitizeMetadata(raw: unknown): Record<string, unknown> | null | false 
  */
 export async function POST(req: Request, { params }: Params) {
     const ip = getRateLimitIdentifier(req);
-    const ipLimit = rateLimit(`opp-interactions:ip:${ip}`, rateLimitConfigs.general);
+    const ipLimit = await consumeRateLimit(`opp-interactions:ip:${ip}`, rateLimitConfigs.general);
     if (!ipLimit.success) return createRateLimitResponse(ipLimit.resetTime);
 
     const user = await currentUser();
     if (user?.id) {
-        const userLimit = rateLimit(
+        const userLimit = await consumeRateLimit(
             `opp-interactions:user:${user.id}`,
             rateLimitConfigs.general,
         );
