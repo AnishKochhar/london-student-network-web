@@ -16,7 +16,8 @@
  */
 
 import * as cheerio from "cheerio";
-import { assertSafeUrl, fetchPublicPage } from "../scrape";
+import { assertSafeUrl } from "@/app/lib/opportunities/safe-fetch";
+import { fetchPublicPage } from "../scrape";
 import { normaliseSocietyName } from "../normalise";
 import { TARGET_UNIVERSITIES } from "../universities";
 import {
