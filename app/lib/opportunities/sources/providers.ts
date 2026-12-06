@@ -9,6 +9,7 @@
 
 import * as cheerio from "cheerio";
 import { isStudentRelevant } from "./relevance";
+import { safeFetch } from "../safe-fetch";
 
 export type Provider =
     | "greenhouse"
@@ -36,7 +37,7 @@ const MAX_CONTENT_CHARS = 6000; // bound enrichment tokens/cost
 
 async function getJson(url: string): Promise<unknown | null> {
     try {
-        const r = await fetch(url, {
+        const { response: r } = await safeFetch(url, {
             signal: AbortSignal.timeout(TIMEOUT_MS),
             headers: { "User-Agent": UA, Accept: "application/json" },
         });
@@ -242,7 +243,7 @@ export async function fetchWorkdayFromUrl(
     async function wdFetch(url: string, body?: object): Promise<Response | null> {
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                const r = await fetch(url, {
+                const { response: r } = await safeFetch(url, {
                     method: body ? "POST" : "GET",
                     signal: AbortSignal.timeout(TIMEOUT_MS),
                     headers: wdHeaders,

@@ -22,6 +22,7 @@ import {
     updateImport,
 } from "./mutations";
 import { enrichOpportunityImport } from "./enrich";
+import { assertSafeUrl, safeFetch } from "./safe-fetch";
 import {
     detectProvider,
     fetchProvider,
@@ -43,54 +44,18 @@ const USER_AGENT =
     "Mozilla/5.0 (compatible; LSN-OpportunityBot/1.0; +https://londonstudentnetwork.com)";
 const MAX_LINKS_PER_SCRAPE = 10;
 
-// --- SSRF guard -----------------------------------------------------------
-
-/**
- * Reject anything that isn't a normal public http(s) URL. Blocks localhost,
- * private ranges and the cloud metadata IP to stop an admin-pasted URL from
- * reaching internal services. (DNS-rebinding is out of scope for tonight.)
- */
-export function assertSafeUrl(rawUrl: string): URL {
-    let url: URL;
-    try {
-        url = new URL(rawUrl);
-    } catch {
-        throw new Error("Invalid URL.");
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-        throw new Error("Only http(s) URLs are allowed.");
-    }
-    const host = url.hostname.toLowerCase();
-    const blocked =
-        host === "localhost" ||
-        host === "0.0.0.0" ||
-        host === "::1" ||
-        host.endsWith(".localhost") ||
-        host.endsWith(".internal") ||
-        /^127\./.test(host) ||
-        /^10\./.test(host) ||
-        /^192\.168\./.test(host) ||
-        /^169\.254\./.test(host) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-        host === "169.254.169.254";
-    if (blocked) {
-        throw new Error("That host is not allowed.");
-    }
-    return url;
-}
+export { assertSafeUrl };
 
 // --- Fetch ----------------------------------------------------------------
 
 export async function fetchPage(
     rawUrl: string,
 ): Promise<{ html: string; finalUrl: string }> {
-    const url = assertSafeUrl(rawUrl);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
-        const res = await fetch(url.toString(), {
+        const { response: res, finalUrl } = await safeFetch(rawUrl, {
             signal: controller.signal,
-            redirect: "follow",
             headers: { "User-Agent": USER_AGENT, Accept: "text/html,*/*" },
         });
         if (!res.ok) {
@@ -99,7 +64,7 @@ export async function fetchPage(
         const buf = await res.arrayBuffer();
         const sliced = buf.byteLength > MAX_BYTES ? buf.slice(0, MAX_BYTES) : buf;
         const html = new TextDecoder("utf-8").decode(sliced);
-        return { html, finalUrl: res.url || url.toString() };
+        return { html, finalUrl };
     } catch (error) {
         if (error instanceof Error && error.name === "AbortError") {
             throw new Error("The page took too long to respond.");
