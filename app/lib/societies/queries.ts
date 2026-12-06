@@ -8,6 +8,8 @@
 import { sql } from "@vercel/postgres";
 import {
     hasDb,
+    mapClaimInviteRow,
+    mapEventCandidateRow,
     mapImportCandidateRow,
     mapReviewItemRow,
     mapSocietyRow,
@@ -17,6 +19,8 @@ import {
 import { getStore } from "./store";
 import type {
     Society,
+    SocietyClaimInvite,
+    SocietyEventCandidate,
     SocietyImportCandidate,
     SocietyImportStatus,
     SocietyReviewItem,
@@ -253,6 +257,18 @@ export async function listReviewItems(
         );
 }
 
+export async function getReviewItemById(
+    id: string,
+): Promise<SocietyReviewItem | null> {
+    if (hasDb()) {
+        const { rows } = await sql`
+            SELECT * FROM society_review_items WHERE id = ${id} LIMIT 1
+        `;
+        return rows[0] ? mapReviewItemRow(rows[0]) : null;
+    }
+    return getStore().reviewItems.get(id) ?? null;
+}
+
 /** Every review item regardless of status (used for de-duping rescans). */
 export async function getAllReviewItems(): Promise<SocietyReviewItem[]> {
     if (hasDb()) {
@@ -263,6 +279,46 @@ export async function getAllReviewItems(): Promise<SocietyReviewItem[]> {
     }
     return [...getStore().reviewItems.values()].sort(
         (a, b) => timeOf(b.createdAt) - timeOf(a.createdAt),
+    );
+}
+
+// --- Event candidates ------------------------------------------------------
+
+export async function listEventCandidates(
+    opts: { societyId?: string; status?: SocietyEventCandidate["status"] } = {},
+): Promise<SocietyEventCandidate[]> {
+    if (hasDb()) {
+        const { rows } = opts.societyId
+            ? await sql`SELECT * FROM society_event_candidates WHERE society_id = ${opts.societyId} ORDER BY created_at DESC`
+            : await sql`SELECT * FROM society_event_candidates ORDER BY created_at DESC`;
+        return rows
+            .map(mapEventCandidateRow)
+            .filter((c) => (opts.status ? c.status === opts.status : true));
+    }
+    return [...getStore().eventCandidates.values()]
+        .filter((c) => (opts.societyId ? c.societyId === opts.societyId : true))
+        .filter((c) => (opts.status ? c.status === opts.status : true))
+        .sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
+}
+
+// --- Claim invites ---------------------------------------------------------
+
+/** The most recent claim-invite draft for a society, or null. */
+export async function getClaimInviteForSociety(
+    societyId: string,
+): Promise<SocietyClaimInvite | null> {
+    if (hasDb()) {
+        const { rows } = await sql`
+            SELECT * FROM society_claim_invites
+            WHERE society_id = ${societyId}
+            ORDER BY created_at DESC LIMIT 1
+        `;
+        return rows[0] ? mapClaimInviteRow(rows[0]) : null;
+    }
+    return (
+        [...getStore().claimInvites.values()]
+            .filter((c) => c.societyId === societyId)
+            .sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt))[0] ?? null
     );
 }
 
