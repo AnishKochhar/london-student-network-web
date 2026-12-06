@@ -63,6 +63,12 @@ environment allows.
    Do not drop, rename or retype anything the live site still reads. Merge the
    migration PR first and check the job went green; only then merge the code
    that needs it. Merging to `main` runs the job.
+6. On a table the live site reads or writes (`events`, `users`,
+   `event_registrations`, `tickets`, `event_payments`), start the file with
+   `SET LOCAL lock_timeout = '5s';`. It lasts only for that file's transaction.
+   If another session holds a conflicting lock, the migration fails fast and
+   rolls back instead of queueing behind it and blocking every query that
+   follows. Re-run the job when traffic is quiet.
 
 ## How the job runs
 
@@ -142,9 +148,19 @@ TEST_DATABASE_URL=postgres://postgres:scratch@localhost:54329/scratch pnpm test 
   statements that committed before that point stay committed. Review
   migrations for stray transaction statements.
 
-- There is no base schema file. The migrations assume tables such as `users`,
-  `events`, `tickets` and `event_registrations` already exist, so a brand new
-  empty database cannot be built from `migrations/` alone.
+- `000_base_schema.sql` recreates the tables, functions and triggers that exist
+  on production but are created by no migration (`users`, `events`, `tickets`,
+  `event_registrations` and the rest), taken from a schema-only snapshot of
+  production. It sorts first, so a brand new empty database can be built from
+  `migrations/` alone with a local `pnpm db:migrate --apply` (the workflow
+  cannot do this: it refuses an empty tracking table). On production it is
+  recorded by the baseline and never run, so it is checksum-final: never edit it.
+  `016a_backfill_missing_schema.sql` adds what production lacked from 002 to 016
+  (`events.link_only`) plus `event_payments.donation_amount`, which no earlier
+  migration creates. Its name sorts after `016_event_invitations.sql` on
+  purpose: the baseline records every file whose name is at or before
+  `baseline_to`, so a backfill named `016_1_...` would be recorded as applied
+  and never run.
 - Two files share the number 007. Filename order runs
   `007_add_analytics_tracking.sql` first, and the baseline treats both as
   covered by `016`.

@@ -11,6 +11,8 @@
 -- name sorts at or before that value as applied without running it, so this
 -- file must sort after it or the baseline would skip it.
 
+SET LOCAL lock_timeout = '5s';
+
 -- From 008_add_link_only_events.sql (not applied on production)
 ALTER TABLE events
 ADD COLUMN IF NOT EXISTS link_only BOOLEAN DEFAULT false;
