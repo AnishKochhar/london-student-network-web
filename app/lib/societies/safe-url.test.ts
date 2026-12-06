@@ -1,4 +1,3 @@
-import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { safeHttpUrl } from "./safe-url";
@@ -41,7 +40,7 @@ describe("safeHttpUrl", () => {
 describe("TrackedLink", () => {
     const render = (href: string) =>
         renderToStaticMarkup(
-            createElement(TrackedLink, {
+            TrackedLink({
                 societyId: "s1",
                 type: "website_click",
                 href,
