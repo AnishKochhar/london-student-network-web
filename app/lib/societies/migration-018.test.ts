@@ -1,22 +1,24 @@
 import { readFileSync } from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
+import { findTransactionControl, stripOuterTransaction } from "@/scripts/db-migrate";
 
 const read = (...p: string[]) => readFileSync(path.join(process.cwd(), ...p), "utf8");
 const migration = read("migrations", "018_add_society_intelligence.sql");
-const preflight = read("scripts", "preflight-018-society-tables.sql");
+const preflight = read("migrations", "preflight", "018_add_society_intelligence.sql");
 
 const sqlOnly = (text: string) => text.replace(/--[^\n]*/g, "");
 
 describe("migration 018", () => {
-    it("runs in a single transaction", () => {
-        const statements = sqlOnly(migration)
-            .split(";")
-            .map((s) => s.trim())
-            .filter(Boolean);
-        expect(statements[0]).toBe("BEGIN");
-        expect(statements[statements.length - 1]).toBe("COMMIT");
-        expect(statements.filter((s) => /^(BEGIN|COMMIT|ROLLBACK)\b/i.test(s))).toHaveLength(2);
+    it("passes the runner's transaction scanner as one BEGIN and one COMMIT wrapper", () => {
+        expect(findTransactionControl(migration)).toBe("BEGIN");
+        const body = stripOuterTransaction(migration);
+        expect(body).not.toBe(migration);
+        expect(findTransactionControl(body)).toBeUndefined();
+    });
+
+    it("sets a lock timeout because it adds foreign keys to users", () => {
+        expect(sqlOnly(migration)).toMatch(/SET LOCAL lock_timeout = '5s';/);
     });
 
     it("has a preflight that checks exactly the tables it creates", () => {
@@ -39,9 +41,10 @@ describe("migration 018", () => {
         expect(societies).not.toMatch(/\bslug\s+TEXT NOT NULL UNIQUE/);
     });
 
-    it("keeps the preflight read-only", () => {
+    it("keeps the preflight read-only, transaction-free and ok-only-when-absent", () => {
         const sql = sqlOnly(preflight);
-        expect(sql).toMatch(/BEGIN READ ONLY/);
+        expect(findTransactionControl(preflight)).toBeUndefined();
         expect(sql).not.toMatch(/\b(CREATE|INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE)\b/i);
+        expect(sql).toMatch(/to_regclass\('public\.' \|\| name\) IS NULL AS ok/);
     });
 });
