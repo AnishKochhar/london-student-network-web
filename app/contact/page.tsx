@@ -14,6 +14,8 @@ import Script from "next/script";
 
 // Turnstile site key - must be set in environment variables
 const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+const VERIFY_RETRY_MESSAGE = "We couldn't verify that you're human. Please try again.";
+const VERIFY_NOT_READY_MESSAGE = "Verification is still loading. Please wait a moment and try again.";
 
 interface ContactFormData {
     inquiryPurpose: string;
@@ -69,7 +71,6 @@ export default function ContactPage() {
     // Render Turnstile widget in invisible mode
     const renderTurnstile = useCallback(() => {
         if (!TURNSTILE_SITE_KEY || typeof TURNSTILE_SITE_KEY !== 'string') {
-            console.log("Turnstile site key not configured - using fallback protection");
             return;
         }
         if (window.turnstile && turnstileContainerRef.current && !turnstileWidgetId.current) {
@@ -77,8 +78,14 @@ export default function ContactPage() {
                 sitekey: TURNSTILE_SITE_KEY,
                 callback: handleTurnstileCallback,
                 "error-callback": () => {
-                    console.log("Turnstile error - will use fallback protection");
                     setTurnstileToken(null);
+                    if (window.turnstile && turnstileWidgetId.current) {
+                        window.turnstile.reset(turnstileWidgetId.current);
+                    }
+                    if (pendingFormData.current) {
+                        pendingFormData.current = null;
+                        setStatus(VERIFY_RETRY_MESSAGE);
+                    }
                 },
                 "expired-callback": () => {
                     setTurnstileToken(null);
@@ -174,18 +181,29 @@ export default function ContactPage() {
     }, [turnstileToken, submitForm]);
 
     const onSubmit = async (data: ContactFormData) => {
-        setStatus("Verifying...");
-        pendingFormData.current = data;
-
-        // Trigger Turnstile verification
-        if (window.turnstile && turnstileWidgetId.current && TURNSTILE_SITE_KEY) {
-            // Execute uses the callback from render(), not a new one
-            window.turnstile.execute(turnstileWidgetId.current);
-        } else {
-            // Turnstile not available, submit with fallback protection
+        if (!TURNSTILE_SITE_KEY) {
+            // Turnstile not configured (local development)
             setStatus("Sending...");
             await submitForm(data, null);
+            return;
         }
+
+        if (!window.turnstile || !turnstileWidgetId.current) {
+            setStatus(VERIFY_NOT_READY_MESSAGE);
+            return;
+        }
+
+        if (turnstileToken) {
+            // Widget already produced a token (e.g. an automatic retry after an error)
+            setStatus("Sending...");
+            await submitForm(data, turnstileToken);
+            return;
+        }
+
+        setStatus("Verifying...");
+        pendingFormData.current = data;
+        // Execute uses the callback from render(), not a new one
+        window.turnstile.execute(turnstileWidgetId.current);
     };
 
     return (
@@ -477,7 +495,7 @@ export default function ContactPage() {
                                     className={`text-sm font-medium ${
                                         status.includes("success")
                                             ? "text-green-400"
-                                            : status.includes("Sending")
+                                            : status.includes("Sending") || status.includes("Verifying")
                                               ? "text-blue-400"
                                               : "text-red-400"
                                     }`}
