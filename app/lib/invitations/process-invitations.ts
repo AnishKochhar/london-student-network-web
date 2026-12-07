@@ -141,7 +141,6 @@ async function processInvitationBatch(
 
     let deferredIds: string[] = [];
     let streakStopped = false;
-    let revertedInBatch = 0;
     let revertedEarlier = 0;
 
     for (let index = 0; index < invitations.length; index++) {
@@ -198,7 +197,6 @@ async function processInvitationBatch(
                     if (position >= 0) {
                         droppedIds.splice(position, 1);
                         droppedErrors.splice(position, 1);
-                        revertedInBatch++;
                     } else if (!inBatch.has(id)) {
                         revertedEarlier++;
                     }
