@@ -1,6 +1,6 @@
 "use server";
 
-import sendSendGridEmail from "./config/private/sendgrid";
+import { sendEmail } from "./email/send";
 import { EmailData, Event } from "./types";
 import { getEmailFromId } from "./data";
 
@@ -60,11 +60,11 @@ export const sendOrganiserEmail = async ({
             from: "hello@londonstudentnetwork.com",
             replyTo: email, // Reply to the user who sent the message
             subject: "New communication from the London Student Network",
-            text: customPayloadFallback, // Sendgrid uses text only as a fallback
+            text: customPayloadFallback, // plain-text alternative
             html: customPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
     } catch (error) {
         console.error(
             "Error occurred during email sending or fetching logic. Error message:",
@@ -97,11 +97,11 @@ export const sendUserEmail = async ({ toEmail, fromEmail, subject, text }: { toE
             from: "hello@londonstudentnetwork.com",
             replyTo: fromEmail, // Reply to the user who sent the message
             subject: "New communication from the London Student Network",
-            text: customPayloadFallback, // Sendgrid uses text only as a fallback
+            text: customPayloadFallback, // plain-text alternative
             html: customPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
     } catch (error) {
         console.error(
             "Error occurred during email sending or fetching logic. Error message:",
@@ -125,11 +125,11 @@ export const sendResetPasswordEmail = async (email: string, token: string) => {
             from: "hello@londonstudentnetwork.com",
             subject:
                 "🥁🥁🥁 Reset Password request with the London Student Network 🥁🥁🥁",
-            text: customPayloadFallback, // Sendgrid uses text only as a fallback
+            text: customPayloadFallback, // plain-text alternative
             html: customPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
     } catch (error) {
         console.error(
             "Error occurred during email sending of reset email. Error message:",
@@ -157,11 +157,11 @@ export const sendEmailVerificationEmail = async (
             from: "hello@londonstudentnetwork.com",
             subject:
                 "🥁🥁🥁 Verify your email with the London Student Network 🥁🥁🥁",
-            text: customPayloadFallback, // Sendgrid uses text only as a fallback,
+            text: customPayloadFallback, // plain-text alternative,
             html: customPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
     } catch (error) {
         console.error(
             "Error occurred during email sending of verification email. Error message:",
@@ -218,7 +218,7 @@ export const sendEventRegistrationEmail = async ({
             ];
         }
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
     } catch (error) {
         console.error(
             "Error occurred during event registration email sending. Error message:",
@@ -253,7 +253,7 @@ export const sendUniversityVerificationEmail = async (
             html: customPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
     } catch (error) {
         console.error(
             "Error occurred during university verification email sending. Error message:",
@@ -286,7 +286,7 @@ export const sendCombinedVerificationEmail = async (
             html: customPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
     } catch (error) {
         console.error(
             "Error occurred during combined verification email sending. Error message:",
@@ -335,7 +335,7 @@ export const sendExternalForwardingEmail = async ({
             text: textPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
         console.log(`External forwarding email sent to ${externalEmail} for event ${event.id}`);
 
         // Send confirmation to organizer with full details as backup
@@ -370,7 +370,7 @@ Below is the complete list with contact details for your records:
 ${confirmationText}`,
                 };
 
-                await sendSendGridEmail(confirmationMsg);
+                await sendEmail(confirmationMsg);
                 console.log(`Confirmation email sent to organizer ${organizerEmail} for event ${event.id}`);
             } catch (confirmError) {
                 console.error("Error sending confirmation to organizer:", confirmError);
@@ -538,7 +538,7 @@ London Student Network - Event Moderation System
             text: textPayload,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
 
         console.log(`Event report email sent for event ${eventId} (Report ID: ${reportId})`);
         return { success: true };

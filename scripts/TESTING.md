@@ -6,7 +6,7 @@
 |-----------|--------------|-----------------|
 | Redis Connection | ✅ Yes | ✅ Yes |
 | BullMQ Queue Operations | ✅ Yes | ✅ Yes |
-| Email Sending (SendGrid) | ✅ Yes | ✅ Yes |
+| Email Sending (Brevo) | ✅ Yes | ✅ Yes |
 | Cron Job Logic | ✅ Yes (manual trigger) | ✅ Yes |
 | Worker Processing | ✅ Yes (manual trigger) | ✅ Yes |
 | Automated Scheduling | ❌ No | ✅ Yes (Vercel handles) |
@@ -233,12 +233,12 @@ CRON_SECRET="ItoP5RhLx1GtSsqFVd6ujNjqwiH0bSWLrcBO4Gdnn5o="
 ### Issue: No events found when testing
 **Normal!** This means you don't have events starting in 24 hours. Create a test event (see Full Integration Test above).
 
-### Issue: SendGrid emails not sending
+### Issue: Emails not sending
 **Check:**
-1. `SENDGRID_API_KEY` is valid
-2. SendGrid account is active
-3. Check SendGrid dashboard for errors
-4. Verify sender email is verified in SendGrid
+1. `BREVO_API_KEY` is set and valid
+2. The Brevo account is active and under its 300 emails/day limit
+3. Check the Brevo logs (Transactional, Logs) for errors
+4. Verify the sender email is validated in Brevo (see `docs/EMAIL.md`)
 
 ---
 

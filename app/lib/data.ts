@@ -2538,6 +2538,24 @@ export async function claimInvitationBatch(
 }
 
 /**
+ * Puts claimed invitations back in the queue (for example when the daily email
+ * budget ran out before they were sent).
+ */
+export async function resetInvitationsToPending(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    try {
+        await sql.query(
+            `UPDATE event_invitations
+             SET status = 'pending'
+             WHERE id = ANY($1::uuid[]) AND status = 'queued'`,
+            [ids]
+        );
+    } catch (error) {
+        console.error("Error resetting invitations to pending:", error);
+    }
+}
+
+/**
  * Updates a single invitation's status after sending.
  */
 export async function updateInvitationStatus(

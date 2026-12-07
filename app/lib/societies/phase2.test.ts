@@ -172,8 +172,8 @@ describe("NO-OUTBOUND guard", () => {
     // Any of these appearing as an import target inside the societies module
     // would mean the engine can send something. That must never happen.
     const FORBIDDEN =
-        /from\s+["'][^"']*(@sendgrid|sendgrid|nodemailer|twilio|bullmq|ioredis|send-email|\/send-email)/;
-    const FORBIDDEN_ENV = /process\.env\.SENDGRID/;
+        /from\s+["'][^"']*(@sendgrid|sendgrid|brevo|lib\/email|nodemailer|twilio|bullmq|ioredis|send-email|\/send-email)/;
+    const FORBIDDEN_ENV = /process\.env\.(SENDGRID|BREVO)/;
     const FORBIDDEN_FLAG = /sendDisabled\s*:\s*false/;
 
     function collectSourceFiles(dir: string): string[] {
