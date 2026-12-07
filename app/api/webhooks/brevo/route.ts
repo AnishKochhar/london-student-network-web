@@ -6,16 +6,14 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 // POST /api/webhooks/brevo - Brevo transactional webhook.
-// Authenticated with BREVO_WEBHOOK_SECRET, sent as "Authorization: Bearer <secret>"
-// or as ?secret=<secret> on the webhook URL.
+// Authenticated with BREVO_WEBHOOK_SECRET, sent as "Authorization: Bearer <secret>".
 export async function POST(request: NextRequest) {
     const authorized = isWebhookAuthorized(
         process.env.BREVO_WEBHOOK_SECRET,
         request.headers.get("authorization"),
-        request.nextUrl.searchParams.get("secret"),
     );
     if (!authorized) {
-        console.error("[BREVO-WEBHOOK] Rejected request with a missing or wrong secret");
+        console.error("[BREVO-WEBHOOK] Rejected request with a missing or wrong token");
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -30,7 +28,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
     }
 
-    const counts = { recorded: 0, ignored_event: 0, no_matching_send: 0 };
+    const counts = { recorded: 0, duplicate: 0, ignored_event: 0, no_matching_send: 0 };
     try {
         for (const event of events) {
             counts[await processBrevoEvent(event)]++;

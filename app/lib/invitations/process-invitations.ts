@@ -85,7 +85,7 @@ export async function processInvitations(
 
         if (batchResult.deferred) {
             deferred = true;
-            console.warn(`[INVITATIONS] Event ${eventId} deferred: daily email budget used up. Unsent invitations stay pending.`);
+            console.warn(`[INVITATIONS] Event ${eventId} deferred (reason in the [EMAIL] line above). Unsent invitations stay pending.`);
             break;
         }
 

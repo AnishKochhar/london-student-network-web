@@ -120,7 +120,7 @@ describe("processCampaign", () => {
         sqlResponses = [];
     });
 
-    it("should send campaign emails with bulk priority and store the message id", async () => {
+    it("should send campaign emails with bulk priority and store the normalised message id", async () => {
         mockFetchTemplate.mockResolvedValue(makeTemplate());
 
         setupSqlResponses([
@@ -141,7 +141,7 @@ describe("processCampaign", () => {
             (call[0] as string[]).join("?").includes("SET status = 'sent'"),
         );
         expect(sentUpdate).toBeDefined();
-        expect(sentUpdate).toContain("<msg-1@smtp-relay.mailin.fr>");
+        expect(sentUpdate).toContain("msg-1@smtp-relay.mailin.fr");
     });
 
     it("should put unsent emails back to pending and stop when the daily budget is used up", async () => {

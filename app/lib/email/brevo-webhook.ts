@@ -1,4 +1,5 @@
 import { sql } from "@vercel/postgres";
+import { unblockTransactionalContact } from "./brevo";
 import {
     BrevoWebhookEvent,
     bounceTypeFor,
@@ -7,7 +8,7 @@ import {
     normalizeMessageId,
 } from "./brevo-events";
 
-export type ProcessResult = "recorded" | "ignored_event" | "no_matching_send";
+export type ProcessResult = "recorded" | "duplicate" | "ignored_event" | "no_matching_send";
 
 interface SendMatch {
     id: string;
@@ -15,6 +16,10 @@ interface SendMatch {
     contact_id: string | null;
 }
 
+// Only campaign mail has an email_sends row. When Brevo sends a message id the
+// match is by that id alone, so events for reminders, password resets and other
+// transactional mail never attach to someone's latest campaign send. The
+// recipient fallback is only for events that arrive without a message id.
 async function findSend(event: BrevoWebhookEvent): Promise<SendMatch | null> {
     const messageId = normalizeMessageId(event["message-id"]);
 
@@ -22,10 +27,10 @@ async function findSend(event: BrevoWebhookEvent): Promise<SendMatch | null> {
         const byId = await sql`
             SELECT id, campaign_id, contact_id
             FROM email_sends
-            WHERE REPLACE(REPLACE(sendgrid_message_id, '<', ''), '>', '') = ${messageId}
+            WHERE sendgrid_message_id IN (${messageId}, ${`<${messageId}>`})
             LIMIT 1
         `;
-        if (byId.rows.length > 0) return byId.rows[0] as SendMatch;
+        return (byId.rows[0] as SendMatch | undefined) ?? null;
     }
 
     const byEmail = await sql`
@@ -39,16 +44,36 @@ async function findSend(event: BrevoWebhookEvent): Promise<SendMatch | null> {
     return (byEmail.rows[0] as SendMatch | undefined) ?? null;
 }
 
+async function liftTransactionalBlock(email: string) {
+    const apiKey = process.env.BREVO_API_KEY;
+    if (!apiKey) return;
+    try {
+        const result = await unblockTransactionalContact(email, apiKey);
+        if (result === "unblocked") {
+            console.log("[BREVO-WEBHOOK] Lifted the transactional block after an unsubscribe");
+        }
+    } catch (error) {
+        console.error(
+            "[BREVO-WEBHOOK] Could not lift the transactional block:",
+            error instanceof Error ? error.message : error,
+        );
+    }
+}
+
 export async function processBrevoEvent(event: BrevoWebhookEvent): Promise<ProcessResult> {
     const eventType = mapBrevoEvent(event.event);
     if (!eventType) return "ignored_event";
+
+    if (eventType === "unsubscribed") {
+        await liftTransactionalBlock(event.email);
+    }
 
     const send = await findSend(event);
     if (!send) return "no_matching_send";
 
     const eventTime = getEventTime(event).toISOString();
 
-    await sql`
+    const inserted = await sql`
         INSERT INTO email_events (send_id, event_type, timestamp, ip_address, user_agent, url, reason, raw_payload)
         SELECT ${send.id}::uuid, ${eventType}, ${eventTime}::timestamptz,
                ${event.sending_ip ?? null}, ${event.user_agent ?? null},
@@ -59,7 +84,12 @@ export async function processBrevoEvent(event: BrevoWebhookEvent): Promise<Proce
               AND event_type = ${eventType}
               AND timestamp = ${eventTime}::timestamptz
         )
+        RETURNING id
     `;
+
+    // Brevo retries, and "opened" and "unique_opened" can describe the same open.
+    // The counters below only move for an event that was not seen before.
+    if (inserted.rows.length === 0) return "duplicate";
 
     switch (eventType) {
         case "sent":

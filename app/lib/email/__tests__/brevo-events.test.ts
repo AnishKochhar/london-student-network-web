@@ -63,22 +63,18 @@ describe("getEventTime", () => {
 
 describe("isWebhookAuthorized", () => {
     it("accepts the secret as a bearer token", () => {
-        expect(isWebhookAuthorized("s3cret", "Bearer s3cret", null)).toBe(true);
+        expect(isWebhookAuthorized("s3cret", "Bearer s3cret")).toBe(true);
     });
 
-    it("accepts the secret as a query parameter", () => {
-        expect(isWebhookAuthorized("s3cret", null, "s3cret")).toBe(true);
-    });
-
-    it("rejects a wrong or missing secret", () => {
-        expect(isWebhookAuthorized("s3cret", "Bearer nope", null)).toBe(false);
-        expect(isWebhookAuthorized("s3cret", null, "nope")).toBe(false);
-        expect(isWebhookAuthorized("s3cret", null, null)).toBe(false);
-        expect(isWebhookAuthorized("s3cret", "s3cret", null)).toBe(false);
+    it("rejects a wrong or missing token", () => {
+        expect(isWebhookAuthorized("s3cret", "Bearer nope")).toBe(false);
+        expect(isWebhookAuthorized("s3cret", null)).toBe(false);
+        expect(isWebhookAuthorized("s3cret", "s3cret")).toBe(false);
+        expect(isWebhookAuthorized("s3cret", "Bearer ")).toBe(false);
     });
 
     it("refuses everything when no secret is configured", () => {
-        expect(isWebhookAuthorized(undefined, "Bearer ", "")).toBe(false);
-        expect(isWebhookAuthorized("", "Bearer x", "x")).toBe(false);
+        expect(isWebhookAuthorized(undefined, "Bearer ")).toBe(false);
+        expect(isWebhookAuthorized("", "Bearer x")).toBe(false);
     });
 });

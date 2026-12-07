@@ -1,5 +1,6 @@
 import { sql } from "@vercel/postgres";
 import { sendEmail, EmailDeferredError } from "@/app/lib/email/send";
+import { normalizeMessageId } from "@/app/lib/email/brevo-events";
 import { fetchTemplateById } from "@/app/lib/campaigns/queries";
 import {
     wrapWithLSNBranding,
@@ -62,9 +63,9 @@ interface CampaignRow {
  *   1. Claim a batch of 'pending' emails by updating status to 'queued'
  *   2. Send each email via Brevo (bulk priority, stops at the daily budget)
  *   3. Update status to 'sent' or 'dropped'
- *   4. Repeat until no more pending emails, time runs out, or the daily budget
- *      is used up (unsent rows go back to 'pending' and the cron resumes them
- *      after 00:00 UTC)
+ *   4. Repeat until no more pending emails, time runs out, or sending is
+ *      deferred (daily budget used up, no key, budget table missing, provider
+ *      outage). Unsent rows go back to 'pending' and the cron retries them.
  *   5. Mark campaign as 'sent' when everything is done
  */
 export async function processCampaign(
@@ -145,7 +146,7 @@ export async function processCampaign(
         `;
 
         if (deferred) {
-            console.warn(`[CAMPAIGN] Campaign ${campaignId} deferred: daily email budget used up. Unsent emails stay pending and resume after 00:00 UTC.`);
+            console.warn(`[CAMPAIGN] Campaign ${campaignId} deferred (reason in the [EMAIL] line above). Unsent emails stay pending and the cron retries them.`);
             break;
         }
 
@@ -260,7 +261,7 @@ async function processBatch(
             // Mark as sent
             await sql`
                 UPDATE email_sends
-                SET status = 'sent', sent_at = NOW(), sendgrid_message_id = ${messageId ?? null}
+                SET status = 'sent', sent_at = NOW(), sendgrid_message_id = ${normalizeMessageId(messageId)}
                 WHERE id = ${send.id}::uuid
             `;
 

@@ -34,8 +34,8 @@ export interface BulkAllowance {
     reason?: "campaign_budget" | "daily_limit";
 }
 
-// Bulk mail may use the campaign budget, and never the last of the daily limit
-// that is shared with transactional mail.
+// Bulk mail may use the campaign budget, but bulk and transactional mail
+// together never go past the daily limit as far as bulk mail is concerned.
 export function evaluateBulkAllowance(
     usage: DailyUsage,
     limits: DailyLimits,

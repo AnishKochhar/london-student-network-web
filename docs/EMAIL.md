@@ -4,23 +4,30 @@ The site sends mail through Brevo's free plan (300 emails a day, no time limit).
 
 ## How it behaves
 
-- **Transactional mail** (contact form, feedback, password resets, verification, registration confirmations, reminders, organiser emails) always sends.
-- **Bulk mail** (campaigns and event invitations) is held to a daily budget, 200 by default. When the budget is used up, the rest stays queued ("pending") and the next UTC day picks it up again. Campaigns resume from the `/api/workers/process-campaigns` cron. The log line to look for is `[EMAIL] Deferred bulk send`.
-- Sends are counted per UTC day in the `email_daily_usage` table. Brevo's own day boundary may differ slightly, so keep a margin.
+- **Transactional mail** (contact form, feedback, password resets, verification, registration confirmations, reminders, organiser emails) always sends. If Brevo fails, the caller gets the error, as before.
+- **Bulk mail** (campaigns and event invitations) is never dropped for a problem that is not about the message. It is held back, its rows stay `pending`, and a `[EMAIL] Deferred bulk send` warning says why. The reasons are: the daily bulk budget is used up (200 by default, resumes after 00:00 UTC), `BREVO_API_KEY` is not set, the daily counter table does not exist yet or the database errored, or Brevo is unreachable, rate limiting, or rejecting the key (HTTP 401, 403, 408, 429, 5xx). Campaigns are retried by the `/api/workers/process-campaigns` cron every 30 minutes. Event invitations have no cron: held-back invitations are sent the next time the organiser sends invitations for that event. A row only becomes `dropped` when Brevo rejects that one message (for example an invalid address).
+- Sends are counted per UTC day in the `email_daily_usage` table (migration 019, shipped in its own pull request). Brevo's own day boundary may differ slightly, so keep a margin.
 - Reminder, external forwarding and organiser summary jobs for an event that has already started are dropped, not sent late.
-- Brevo events (delivered, opened, clicked, bounced, spam, unsubscribed) come back to `/api/webhooks/brevo` and are written to `email_events` and `email_sends`. Only campaign mail has an `email_sends` row, so events for other mail are ignored. The Brevo message id is stored in `email_sends.sendgrid_message_id` (the column keeps its old name).
+- Brevo events (delivered, opened, clicked, bounced, spam, unsubscribed) come back to `/api/webhooks/brevo` and are written to `email_events` and `email_sends`. Only campaign mail has an `email_sends` row, and events are matched by Brevo message id only, so events for reminders, password resets and other transactional mail are ignored. A repeated event (Brevo retries) does not count twice.
+- The Brevo message id (without angle brackets) is stored in `email_sends.sendgrid_message_id`. The column keeps its old name.
+
+### Unsubscribe links and the block list
+
+Brevo adds its own `List-Unsubscribe` header to everything sent through its API, so the header campaigns set may be ignored, and a mail client's one-click unsubscribe works on any message. Brevo would then put the address on its transactional block list, which would also stop password resets. To prevent that, when the webhook receives an `unsubscribed` event it removes the address from Brevo's transactional block list (`DELETE /v3/smtp/blockedContacts/{email}`, needs `BREVO_API_KEY`). Campaigns still stop for that person, because the event also marks them unsubscribed in `email_contacts`. The trade-off: someone who unsubscribes from an event reminder is not blocked from further reminders by Brevo. Check the raw headers of the first real campaign mail to see which `List-Unsubscribe` Brevo actually sent.
 
 ## Environment variables
 
 | Name | Purpose |
 | --- | --- |
-| `BREVO_API_KEY` | Brevo API key. Without it every send fails with a clear error. |
-| `BREVO_WEBHOOK_SECRET` | Shared secret the webhook checks. Without it the webhook refuses everything. |
+| `BREVO_API_KEY` | Brevo API key. Without it transactional sends fail with a clear error and bulk sends are held back. |
+| `BREVO_WEBHOOK_SECRET` | Shared secret the webhook checks as a Bearer token. Without it the webhook refuses everything. |
 | `EMAIL_FROM_ADDRESS` | Default sender, `hello@londonstudentnetwork.com`. Most callers set their own sender. |
 | `EMAIL_DAILY_LIMIT` | Optional, default 300. |
 | `EMAIL_CAMPAIGN_DAILY_BUDGET` | Optional, default 200. How much of the daily limit bulk mail may use. |
 
 ## One-time setup (Anish)
+
+Do steps 1 to 3 before the code is merged. The site starts using Brevo the moment the merged code is deployed.
 
 ### 1. Brevo account
 
@@ -47,7 +54,7 @@ v=spf1 include:spf.protection.outlook.com include:spf.brevo.com -all
 
 If your current record has other includes or a different ending (`~all`), keep them and only add `include:spf.brevo.com` before the ending.
 
-DNS can take up to an hour. Then press Authenticate in Brevo.
+DNS can take up to an hour. Then press Authenticate in Brevo and wait until the domain shows as authenticated.
 
 ### 3. Set the key in Vercel
 
@@ -57,20 +64,29 @@ Vercel, the project, Settings, Environment Variables. Add for Production (and Pr
 - `BREVO_WEBHOOK_SECRET` = a long random string (`openssl rand -hex 32`)
 - `EMAIL_FROM_ADDRESS` = `hello@londonstudentnetwork.com`
 
-Then redeploy so the new values apply. Remove `SENDGRID_API_KEY` and `EMAIL_FALLBACK_SERVICE_SECURITY_TOKEN`, they are no longer used.
+Remove `SENDGRID_API_KEY` and `EMAIL_FALLBACK_SERVICE_SECURITY_TOKEN` after the merge, they are no longer used.
 
-### 4. Webhook in Brevo
+### 4. Database
 
-Transactional, Settings, Webhooks, Add a new webhook:
+Merge the migration pull request (`migrations/019_email_daily_usage.sql`) first and check the `DB migrate` GitHub Action went green, see `MIGRATIONS.md`. The code works without the table (bulk sends are held back until it exists, transactional mail is unaffected), but the daily cap only counts once it is there.
 
-- URL: `https://www.londonstudentnetwork.com/api/webhooks/brevo?secret=<BREVO_WEBHOOK_SECRET>`
-- Events: Delivered, Opened, Clicked, Hard bounce, Soft bounce, Blocked, Spam, Unsubscribed, Invalid email, Error.
+### 5. Merge the code, then add the webhook
 
-If your Brevo screen offers an authentication option, you can use a Bearer token (the same secret) instead of the `?secret=` part.
+After the code is deployed, create the webhook with a Bearer token so the secret is never in a URL. Run this once, with your own key and secret (do not paste them anywhere shared):
 
-### 5. Database
+```bash
+curl -X POST https://api.brevo.com/v3/webhooks \
+  -H "api-key: $BREVO_API_KEY" -H "content-type: application/json" \
+  -d '{
+    "url": "https://www.londonstudentnetwork.com/api/webhooks/brevo",
+    "description": "LSN site events",
+    "type": "transactional",
+    "events": ["request", "delivered", "opened", "uniqueOpened", "click", "hardBounce", "softBounce", "blocked", "invalid", "spam", "unsubscribed"],
+    "auth": { "type": "bearer", "token": "'"$BREVO_WEBHOOK_SECRET"'" }
+  }'
+```
 
-The new table comes from `migrations/019_email_daily_usage.sql`. It is applied by the `DB migrate` GitHub Action after the pull request is merged to `main`, see `MIGRATIONS.md`. Until it runs, bulk sends are held back and transactional mail still sends.
+The webhook screen in the Brevo dashboard may not offer a token option, which is why the API is used.
 
 ## Checking it works
 

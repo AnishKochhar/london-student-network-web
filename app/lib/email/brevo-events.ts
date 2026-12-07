@@ -89,17 +89,14 @@ function safeEqual(a: string, b: string): boolean {
     return crypto.timingSafeEqual(hashA, hashB);
 }
 
-// The shared secret is accepted as "Authorization: Bearer <secret>" or as a
-// ?secret= query parameter on the webhook URL. With no secret configured every
+// The shared secret is accepted only as "Authorization: Bearer <secret>", so it
+// never appears in a URL or a request log. With no secret configured every
 // request is refused.
 export function isWebhookAuthorized(
     secret: string | undefined,
     authorizationHeader: string | null,
-    querySecret: string | null,
 ): boolean {
     if (!secret) return false;
     const bearer = authorizationHeader?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
-    if (bearer && safeEqual(bearer, secret)) return true;
-    if (querySecret && safeEqual(querySecret, secret)) return true;
-    return false;
+    return !!bearer && safeEqual(bearer, secret);
 }
