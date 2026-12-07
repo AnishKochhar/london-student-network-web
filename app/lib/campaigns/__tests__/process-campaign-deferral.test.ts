@@ -37,20 +37,27 @@ const campaignRow = {
     status: "sending",
 };
 
-const sends = ["alice", "bob", "charlie"].map((name, i) => ({
-    id: `send-${i + 1}`,
-    campaign_id: CAMPAIGN_ID,
-    contact_id: `contact-${i + 1}`,
-    to_email: `${name}@test.com`,
-    to_name: name,
-    to_organization: "Org",
-    subject: "Hello",
-    status: "pending",
-}));
+function makeSends(count: number) {
+    return Array.from({ length: count }, (_, i) => ({
+        id: `send-${i + 1}`,
+        campaign_id: CAMPAIGN_ID,
+        contact_id: `contact-${i + 1}`,
+        to_email: `person${i + 1}@test.com`,
+        to_name: `person${i + 1}`,
+        to_organization: "Org",
+        subject: "Hello",
+        status: "pending",
+    }));
+}
+
+function brevoError(status: number, body: Record<string, string>) {
+    return new Response(JSON.stringify(body), { status });
+}
 
 let statements: string[] = [];
 
-function fakeDatabase(options: { budgetTableExists: boolean }) {
+function fakeDatabase(options: { budgetTableExists: boolean; sends?: ReturnType<typeof makeSends> }) {
+    const sends = options.sends ?? makeSends(3);
     let claimed = false;
     mockSqlFn.mockImplementation((strings: string[]) => {
         const text = strings.join("?").replace(/\s+/g, " ").trim();
@@ -71,7 +78,8 @@ function fakeDatabase(options: { budgetTableExists: boolean }) {
             return Promise.resolve({ rows });
         }
         if (text.includes("COUNT(*)")) {
-            return Promise.resolve({ rows: [{ count: 3 }] });
+            const pending = statements.filter((st) => st.includes("SET status = 'pending'")).length;
+            return Promise.resolve({ rows: [{ count: pending }] });
         }
         return Promise.resolve({ rows: [] });
     });
@@ -149,13 +157,31 @@ describe("processCampaign when the sender cannot send", () => {
         expectRowsHeldBack(result);
     });
 
-    it("still drops a row Brevo rejects for the message itself", async () => {
+    it.each([
+        ["402 not_enough_credits", 402, { code: "not_enough_credits", message: "Your account does not have enough credits" }],
+        ["402 account_under_validation", 402, { code: "account_under_validation", message: "Your account is under validation" }],
+        ["400 invalid sender", 400, { code: "invalid_parameter", message: "Sender is invalid/inactive" }],
+        ["400 credits used up", 400, { code: "not_enough_credits", message: "Maximum credits exceeded" }],
+        ["403 permission_denied", 403, { code: "permission_denied", message: "Unauthorized IP address" }],
+    ])("keeps rows pending when Brevo reports an account problem: %s", async (_name, status, body) => {
+        process.env.BREVO_API_KEY = "test-key";
+        const fetchMock = vi.fn().mockResolvedValue(brevoError(status, body));
+        global.fetch = fetchMock as unknown as typeof fetch;
+        fakeDatabase({ budgetTableExists: true });
+
+        const result = await processCampaign(CAMPAIGN_ID);
+
+        expectRowsHeldBack(result);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops a row Brevo rejects for the message itself", async () => {
         process.env.BREVO_API_KEY = "test-key";
         global.fetch = vi
             .fn()
-            .mockResolvedValue(
-                new Response(JSON.stringify({ message: "invalid recipient" }), { status: 400 }),
-            ) as unknown as typeof fetch;
+            .mockResolvedValueOnce(brevoError(400, { code: "invalid_parameter", message: "invalid recipient" }))
+            .mockResolvedValueOnce(brevoError(400, { code: "invalid_parameter", message: "email address is not valid" }))
+            .mockResolvedValueOnce(brevoError(400, { code: "invalid_parameter", message: "invalid recipient" })) as unknown as typeof fetch;
         fakeDatabase({ budgetTableExists: true });
 
         const result = await processCampaign(CAMPAIGN_ID);
@@ -163,5 +189,45 @@ describe("processCampaign when the sender cannot send", () => {
         expect(result.failed).toBe(3);
         expect(result.deferred).toBe(false);
         expect(statements.filter((s) => s.includes("'dropped'"))).toHaveLength(3);
+        expect(statements.filter((s) => s.includes("SET status = 'pending'"))).toHaveLength(0);
+    }, 15000);
+
+    it("holds back the rest of the batch after 3 identical failures in a row", async () => {
+        process.env.BREVO_API_KEY = "test-key";
+        const fetchMock = vi
+            .fn()
+            .mockImplementation(async () => brevoError(400, { code: "invalid_parameter", message: "Something nobody has seen before" }));
+        global.fetch = fetchMock as unknown as typeof fetch;
+        fakeDatabase({ budgetTableExists: true, sends: makeSends(5) });
+
+        const result = await processCampaign(CAMPAIGN_ID);
+
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(result.failed).toBe(3);
+        expect(result.deferred).toBe(true);
+        expect(result.completed).toBe(false);
+        expect(statements.filter((s) => s.includes("'dropped'"))).toHaveLength(3);
+        expect(statements.filter((s) => s.includes("SET status = 'pending'"))).toHaveLength(2);
+        expect(result.remaining).toBe(2);
+    });
+
+    it("does not trip the backstop when a success breaks the run of failures", async () => {
+        process.env.BREVO_API_KEY = "test-key";
+        const bad = () => brevoError(400, { code: "invalid_parameter", message: "invalid recipient" });
+        const ok = () => new Response(JSON.stringify({ messageId: "<m@x>" }), { status: 201 });
+        global.fetch = vi
+            .fn()
+            .mockResolvedValueOnce(bad())
+            .mockResolvedValueOnce(bad())
+            .mockResolvedValueOnce(ok())
+            .mockResolvedValueOnce(bad())
+            .mockResolvedValueOnce(bad()) as unknown as typeof fetch;
+        fakeDatabase({ budgetTableExists: true, sends: makeSends(5) });
+
+        const result = await processCampaign(CAMPAIGN_ID);
+
+        expect(result.sent).toBe(1);
+        expect(result.failed).toBe(4);
+        expect(result.deferred).toBe(false);
     }, 15000);
 });

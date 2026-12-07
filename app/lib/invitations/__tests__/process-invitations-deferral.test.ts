@@ -47,6 +47,9 @@ describe("processInvitations when the sender cannot send", () => {
         mockClaim.mockResolvedValueOnce(invitations).mockResolvedValue([]);
         mockSqlFn.mockImplementation((strings: string[]) => {
             const text = strings.join("?");
+            if (text.includes("email_daily_usage")) {
+                return Promise.resolve({ rows: [{ bulk_count: 1, transactional_count: 0 }] });
+            }
             if (text.includes("COUNT(*)")) return Promise.resolve({ rows: [{ count: 2 }] });
             return Promise.resolve({ rows: [] });
         });
@@ -71,5 +74,44 @@ describe("processInvitations when the sender cannot send", () => {
         expect(mockReset).toHaveBeenCalledWith(["inv-a", "inv-b"]);
         expect(mockBatchUpdate).toHaveBeenCalledWith([], [], []);
         expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("puts the invitations back to pending when Brevo reports an account problem", async () => {
+        process.env.BREVO_API_KEY = "test-key";
+        global.fetch = vi.fn().mockResolvedValue(
+            new Response(JSON.stringify({ code: "account_under_validation", message: "under validation" }), { status: 402 }),
+        ) as unknown as typeof fetch;
+
+        const result = await processInvitations("event-1", context);
+
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(result.deferred).toBe(true);
+        expect(result.failed).toBe(0);
+        expect(mockReset).toHaveBeenCalledWith(["inv-a", "inv-b"]);
+        expect(mockBatchUpdate).toHaveBeenCalledWith([], [], []);
+    });
+
+    it("holds back the rest of the batch after 3 identical failures in a row", async () => {
+        process.env.BREVO_API_KEY = "test-key";
+        const five = ["a", "b", "c", "d", "e"].map((id) => ({
+            id: `inv-${id}`,
+            recipient_email: `${id}@test.com`,
+            recipient_name: id,
+        }));
+        mockClaim.mockReset();
+        mockClaim.mockResolvedValueOnce(five).mockResolvedValue([]);
+        const fetchMock = vi.fn().mockImplementation(
+            async () =>
+                new Response(JSON.stringify({ code: "invalid_parameter", message: "Something unseen" }), { status: 400 }),
+        );
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        const result = await processInvitations("event-1", context);
+
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(result.deferred).toBe(true);
+        expect(result.failed).toBe(3);
+        expect(mockReset).toHaveBeenCalledWith(["inv-d", "inv-e"]);
+        expect(mockBatchUpdate.mock.calls[0][1]).toEqual(["inv-a", "inv-b", "inv-c"]);
     });
 });

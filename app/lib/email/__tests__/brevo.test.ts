@@ -114,6 +114,22 @@ describe("BrevoSendError.retryable", () => {
     });
 });
 
+describe("BrevoSendError account-level failures", () => {
+    it.each([
+        [402, { code: "not_enough_credits", detail: "Your account does not have enough credits" }, true],
+        [402, { code: "account_under_validation", detail: "under validation" }, true],
+        [400, { code: "invalid_parameter", detail: "Sender is invalid/inactive" }, true],
+        [400, { code: "not_enough_credits", detail: "Maximum credits exceeded" }, true],
+        [400, { code: "permission_denied", detail: "Unauthorized IP address" }, true],
+        [400, { code: "invalid_parameter", detail: "Daily limit reached for your account" }, true],
+        [400, { code: "invalid_parameter", detail: "invalid recipient" }, false],
+        [400, { code: "invalid_parameter", detail: "email address is not valid" }, false],
+        [400, { code: "missing_parameter", detail: "htmlContent is required" }, false],
+    ])("status %s %j retryable=%s", (status, options, retryable) => {
+        expect(new BrevoSendError("x", status, options).retryable).toBe(retryable);
+    });
+});
+
 describe("sendViaBrevo failures", () => {
     const payload = { to: "a@b.com", subject: "S", text: "x" };
 

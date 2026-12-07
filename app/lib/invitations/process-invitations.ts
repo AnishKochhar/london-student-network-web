@@ -6,6 +6,7 @@ import {
     resetInvitationsToPending,
     resetStuckQueuedInvitations,
 } from "@/app/lib/data";
+import { createFailureStreak } from "@/app/lib/email/failure-streak";
 import { EventInvitation } from "@/app/lib/types";
 import { getInvitationTemplate, type InvitationTemplateId } from "./invitation-email-template";
 
@@ -57,6 +58,7 @@ export async function processInvitations(
     let totalFailed = 0;
     let batchCount = 0;
     let deferred = false;
+    const failureStreak = createFailureStreak();
 
     console.log(`[INVITATIONS] Starting processing for event ${eventId}`);
 
@@ -76,7 +78,7 @@ export async function processInvitations(
 
         console.log(`[INVITATIONS] Processing batch ${batchCount + 1}: ${batch.length} invitations`);
 
-        const batchResult = await processInvitationBatch(batch, context);
+        const batchResult = await processInvitationBatch(batch, context, failureStreak);
 
         totalProcessed += batchResult.processed;
         totalSent += batchResult.sent;
@@ -127,7 +129,8 @@ export async function processInvitations(
  */
 async function processInvitationBatch(
     invitations: EventInvitation[],
-    context: InvitationContext
+    context: InvitationContext,
+    failureStreak: ReturnType<typeof createFailureStreak>
 ): Promise<{ processed: number; sent: number; failed: number; deferred: boolean }> {
     const sentIds: string[] = [];
     const droppedIds: string[] = [];
@@ -137,6 +140,7 @@ async function processInvitationBatch(
     const subject = `${context.organiserName} invites you to ${context.eventTitle}`;
 
     let deferredIds: string[] = [];
+    let streakStopped = false;
 
     for (let index = 0; index < invitations.length; index++) {
         const invitation = invitations[index];
@@ -173,6 +177,7 @@ async function processInvitationBatch(
             );
 
             sentIds.push(invitation.id);
+            failureStreak.recordSuccess();
         } catch (error) {
             if (error instanceof EmailDeferredError) {
                 deferredIds = invitations.slice(index).map((item) => item.id);
@@ -182,6 +187,13 @@ async function processInvitationBatch(
             console.error(`[INVITATIONS] Failed to send to ${invitation.recipient_email}: ${errorMsg}`);
             droppedIds.push(invitation.id);
             droppedErrors.push(errorMsg);
+
+            if (failureStreak.recordFailure(errorMsg)) {
+                deferredIds = invitations.slice(index + 1).map((item) => item.id);
+                console.warn(`[INVITATIONS] Several sends in a row failed with the same error ("${errorMsg}"). That points at the account or the provider, not the recipients, so ${deferredIds.length} unsent invitation(s) in this batch are held back and the run stops.`);
+                streakStopped = true;
+                break;
+            }
         }
     }
 
@@ -193,6 +205,6 @@ async function processInvitationBatch(
         processed: invitations.length - deferredIds.length,
         sent: sentIds.length,
         failed: droppedIds.length,
-        deferred: deferredIds.length > 0,
+        deferred: deferredIds.length > 0 || streakStopped,
     };
 }

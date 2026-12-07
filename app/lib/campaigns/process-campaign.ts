@@ -1,6 +1,7 @@
 import { sql } from "@vercel/postgres";
 import { sendEmail, EmailDeferredError } from "@/app/lib/email/send";
 import { normalizeMessageId } from "@/app/lib/email/brevo-events";
+import { createFailureStreak } from "@/app/lib/email/failure-streak";
 import { fetchTemplateById } from "@/app/lib/campaigns/queries";
 import {
     wrapWithLSNBranding,
@@ -79,6 +80,7 @@ export async function processCampaign(
     let totalFailed = 0;
     let batchCount = 0;
     let deferred = false;
+    const failureStreak = createFailureStreak();
 
     console.log(`[CAMPAIGN] Starting processing for campaign ${campaignId}`);
 
@@ -129,7 +131,8 @@ export async function processCampaign(
         const batchResult = await processBatch(
             batch as EmailSendRow[],
             campaign,
-            template
+            template,
+            failureStreak
         );
 
         totalProcessed += batchResult.processed;
@@ -194,7 +197,8 @@ export async function processCampaign(
 async function processBatch(
     sends: EmailSendRow[],
     campaign: CampaignRow,
-    template: Awaited<ReturnType<typeof fetchTemplateById>> | null
+    template: Awaited<ReturnType<typeof fetchTemplateById>> | null,
+    failureStreak: ReturnType<typeof createFailureStreak>
 ): Promise<{ processed: number; sent: number; failed: number; deferred: boolean }> {
     let sent = 0;
     let failed = 0;
@@ -275,6 +279,7 @@ async function processBatch(
             }
 
             sent++;
+            failureStreak.recordSuccess();
         } catch (error) {
             if (error instanceof EmailDeferredError) {
                 for (const unsent of sends.slice(index)) {
@@ -297,6 +302,19 @@ async function processBatch(
             `;
 
             failed++;
+
+            if (failureStreak.recordFailure(errorMsg)) {
+                const unsentRows = sends.slice(index + 1);
+                for (const unsent of unsentRows) {
+                    await sql`
+                        UPDATE email_sends
+                        SET status = 'pending'
+                        WHERE id = ${unsent.id}::uuid
+                    `;
+                }
+                console.warn(`[CAMPAIGN] Several sends in a row failed with the same error ("${errorMsg}"). That points at the account or the provider, not the recipients, so ${unsentRows.length} unsent email(s) in this batch are held back and the run stops.`);
+                return { processed: index + 1, sent, failed, deferred: true };
+            }
         }
     }
 
