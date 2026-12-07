@@ -135,9 +135,9 @@ export async function processCampaign(
             failureStreak
         );
 
-        totalProcessed += batchResult.processed;
+        totalProcessed += batchResult.processed - batchResult.reverted;
         totalSent += batchResult.sent;
-        totalFailed += batchResult.failed;
+        totalFailed += batchResult.failed - batchResult.reverted;
         batchCount++;
         deferred = batchResult.deferred;
 
@@ -199,7 +199,7 @@ async function processBatch(
     campaign: CampaignRow,
     template: Awaited<ReturnType<typeof fetchTemplateById>> | null,
     failureStreak: ReturnType<typeof createFailureStreak>
-): Promise<{ processed: number; sent: number; failed: number; deferred: boolean }> {
+): Promise<{ processed: number; sent: number; failed: number; reverted: number; deferred: boolean }> {
     let sent = 0;
     let failed = 0;
 
@@ -289,7 +289,7 @@ async function processBatch(
                         WHERE id = ${unsent.id}::uuid
                     `;
                 }
-                return { processed: index, sent, failed, deferred: true };
+                return { processed: index, sent, failed, reverted: 0, deferred: true };
             }
 
             const errorMsg = error instanceof Error ? error.message : "Unknown error";
@@ -303,7 +303,15 @@ async function processBatch(
 
             failed++;
 
-            if (failureStreak.recordFailure(errorMsg)) {
+            const trippedIds = failureStreak.recordFailure(errorMsg, send.id);
+            if (trippedIds) {
+                for (const id of trippedIds) {
+                    await sql`
+                        UPDATE email_sends
+                        SET status = 'pending', error_message = NULL
+                        WHERE id = ${id}::uuid AND status = 'dropped'
+                    `;
+                }
                 const unsentRows = sends.slice(index + 1);
                 for (const unsent of unsentRows) {
                     await sql`
@@ -312,13 +320,13 @@ async function processBatch(
                         WHERE id = ${unsent.id}::uuid
                     `;
                 }
-                console.warn(`[CAMPAIGN] Several sends in a row failed with the same error ("${errorMsg}"). That points at the account or the provider, not the recipients, so ${unsentRows.length} unsent email(s) in this batch are held back and the run stops.`);
-                return { processed: index + 1, sent, failed, deferred: true };
+                console.warn(`[CAMPAIGN] ${trippedIds.length} sends in a row failed with the same error ("${errorMsg}"). That points at the account or the provider, not the recipients, so those ${trippedIds.length} and ${unsentRows.length} unsent email(s) in this batch are back to pending and the run stops.`);
+                return { processed: index + 1, sent, failed, reverted: trippedIds.length, deferred: true };
             }
         }
     }
 
-    return { processed: sends.length, sent, failed, deferred: false };
+    return { processed: sends.length, sent, failed, reverted: 0, deferred: false };
 }
 
 /**

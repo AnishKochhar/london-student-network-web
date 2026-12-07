@@ -91,7 +91,7 @@ describe("processInvitations when the sender cannot send", () => {
         expect(mockBatchUpdate).toHaveBeenCalledWith([], [], []);
     });
 
-    it("holds back the rest of the batch after 3 identical failures in a row", async () => {
+    it("returns the tripping invitations and the rest of the batch to pending after 3 identical failures in a row", async () => {
         process.env.BREVO_API_KEY = "test-key";
         const five = ["a", "b", "c", "d", "e"].map((id) => ({
             id: `inv-${id}`,
@@ -110,8 +110,9 @@ describe("processInvitations when the sender cannot send", () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(3);
         expect(result.deferred).toBe(true);
-        expect(result.failed).toBe(3);
-        expect(mockReset).toHaveBeenCalledWith(["inv-d", "inv-e"]);
-        expect(mockBatchUpdate.mock.calls[0][1]).toEqual(["inv-a", "inv-b", "inv-c"]);
+        expect(result.failed).toBe(0);
+        expect(result.totalProcessed).toBe(0);
+        expect(mockBatchUpdate).toHaveBeenCalledWith([], [], []);
+        expect(mockReset).toHaveBeenCalledWith(["inv-a", "inv-b", "inv-c", "inv-d", "inv-e"]);
     });
 });

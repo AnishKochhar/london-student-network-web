@@ -80,9 +80,9 @@ export async function processInvitations(
 
         const batchResult = await processInvitationBatch(batch, context, failureStreak);
 
-        totalProcessed += batchResult.processed;
+        totalProcessed += batchResult.processed - batchResult.revertedEarlier;
         totalSent += batchResult.sent;
-        totalFailed += batchResult.failed;
+        totalFailed += batchResult.failed - batchResult.revertedEarlier;
         batchCount++;
 
         if (batchResult.deferred) {
@@ -131,7 +131,7 @@ async function processInvitationBatch(
     invitations: EventInvitation[],
     context: InvitationContext,
     failureStreak: ReturnType<typeof createFailureStreak>
-): Promise<{ processed: number; sent: number; failed: number; deferred: boolean }> {
+): Promise<{ processed: number; sent: number; failed: number; revertedEarlier: number; deferred: boolean }> {
     const sentIds: string[] = [];
     const droppedIds: string[] = [];
     const droppedErrors: string[] = [];
@@ -141,6 +141,8 @@ async function processInvitationBatch(
 
     let deferredIds: string[] = [];
     let streakStopped = false;
+    let revertedInBatch = 0;
+    let revertedEarlier = 0;
 
     for (let index = 0; index < invitations.length; index++) {
         const invitation = invitations[index];
@@ -188,9 +190,22 @@ async function processInvitationBatch(
             droppedIds.push(invitation.id);
             droppedErrors.push(errorMsg);
 
-            if (failureStreak.recordFailure(errorMsg)) {
-                deferredIds = invitations.slice(index + 1).map((item) => item.id);
-                console.warn(`[INVITATIONS] Several sends in a row failed with the same error ("${errorMsg}"). That points at the account or the provider, not the recipients, so ${deferredIds.length} unsent invitation(s) in this batch are held back and the run stops.`);
+            const trippedIds = failureStreak.recordFailure(errorMsg, invitation.id);
+            if (trippedIds) {
+                const inBatch = new Set(invitations.map((item) => item.id));
+                for (const id of trippedIds) {
+                    const position = droppedIds.indexOf(id);
+                    if (position >= 0) {
+                        droppedIds.splice(position, 1);
+                        droppedErrors.splice(position, 1);
+                        revertedInBatch++;
+                    } else if (!inBatch.has(id)) {
+                        revertedEarlier++;
+                    }
+                }
+                const unsentIds = invitations.slice(index + 1).map((item) => item.id);
+                deferredIds = [...trippedIds, ...unsentIds];
+                console.warn(`[INVITATIONS] ${trippedIds.length} sends in a row failed with the same error ("${errorMsg}"). That points at the account or the provider, not the recipients, so those ${trippedIds.length} and ${unsentIds.length} unsent invitation(s) in this batch are back to pending and the run stops.`);
                 streakStopped = true;
                 break;
             }
@@ -202,9 +217,10 @@ async function processInvitationBatch(
     await resetInvitationsToPending(deferredIds);
 
     return {
-        processed: invitations.length - deferredIds.length,
+        processed: invitations.length - (deferredIds.length - revertedEarlier),
         sent: sentIds.length,
         failed: droppedIds.length,
+        revertedEarlier,
         deferred: deferredIds.length > 0 || streakStopped,
     };
 }

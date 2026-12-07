@@ -163,6 +163,7 @@ describe("processCampaign when the sender cannot send", () => {
         ["400 invalid sender", 400, { code: "invalid_parameter", message: "Sender is invalid/inactive" }],
         ["400 credits used up", 400, { code: "not_enough_credits", message: "Maximum credits exceeded" }],
         ["403 permission_denied", 403, { code: "permission_denied", message: "Unauthorized IP address" }],
+        ["bare 402 with an unknown code and message", 402, { code: "something_new", message: "Payment problem" }],
     ])("keeps rows pending when Brevo reports an account problem: %s", async (_name, status, body) => {
         process.env.BREVO_API_KEY = "test-key";
         const fetchMock = vi.fn().mockResolvedValue(brevoError(status, body));
@@ -192,7 +193,7 @@ describe("processCampaign when the sender cannot send", () => {
         expect(statements.filter((s) => s.includes("SET status = 'pending'"))).toHaveLength(0);
     }, 15000);
 
-    it("holds back the rest of the batch after 3 identical failures in a row", async () => {
+    it("returns the tripping rows and the rest of the batch to pending after 3 identical failures in a row", async () => {
         process.env.BREVO_API_KEY = "test-key";
         const fetchMock = vi
             .fn()
@@ -203,12 +204,16 @@ describe("processCampaign when the sender cannot send", () => {
         const result = await processCampaign(CAMPAIGN_ID);
 
         expect(fetchMock).toHaveBeenCalledTimes(3);
-        expect(result.failed).toBe(3);
+        expect(result.sent).toBe(0);
+        expect(result.failed).toBe(0);
+        expect(result.totalProcessed).toBe(0);
         expect(result.deferred).toBe(true);
         expect(result.completed).toBe(false);
-        expect(statements.filter((s) => s.includes("'dropped'"))).toHaveLength(3);
-        expect(statements.filter((s) => s.includes("SET status = 'pending'"))).toHaveLength(2);
-        expect(result.remaining).toBe(2);
+        expect(result.remaining).toBe(5);
+        const revived = statements.filter((s) => s.includes("SET status = 'pending', error_message = NULL"));
+        expect(revived).toHaveLength(3);
+        expect(revived.every((s) => s.includes("status = 'dropped'"))).toBe(true);
+        expect(statements.filter((s) => s.includes("SET status = 'pending' WHERE"))).toHaveLength(2);
     });
 
     it("does not trip the backstop when a success breaks the run of failures", async () => {
