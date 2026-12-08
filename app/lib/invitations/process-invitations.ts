@@ -1,10 +1,12 @@
 import { sql } from "@vercel/postgres";
-import sendSendGridEmail from "@/app/lib/config/private/sendgrid";
+import { sendEmail, EmailDeferredError } from "@/app/lib/email/send";
 import {
     claimInvitationBatch,
     batchUpdateInvitationStatus,
+    resetInvitationsToPending,
     resetStuckQueuedInvitations,
 } from "@/app/lib/data";
+import { createFailureStreak } from "@/app/lib/email/failure-streak";
 import { EventInvitation } from "@/app/lib/types";
 import { getInvitationTemplate, type InvitationTemplateId } from "./invitation-email-template";
 
@@ -23,6 +25,7 @@ interface ProcessInvitationsResult {
     failed: number;
     remaining: number;
     completed: boolean;
+    deferred: boolean;
 }
 
 interface InvitationContext {
@@ -54,6 +57,8 @@ export async function processInvitations(
     let totalSent = 0;
     let totalFailed = 0;
     let batchCount = 0;
+    let deferred = false;
+    const failureStreak = createFailureStreak();
 
     console.log(`[INVITATIONS] Starting processing for event ${eventId}`);
 
@@ -73,14 +78,20 @@ export async function processInvitations(
 
         console.log(`[INVITATIONS] Processing batch ${batchCount + 1}: ${batch.length} invitations`);
 
-        const batchResult = await processInvitationBatch(batch, context);
+        const batchResult = await processInvitationBatch(batch, context, failureStreak);
 
-        totalProcessed += batchResult.processed;
+        totalProcessed += batchResult.processed - batchResult.revertedEarlier;
         totalSent += batchResult.sent;
-        totalFailed += batchResult.failed;
+        totalFailed += batchResult.failed - batchResult.revertedEarlier;
         batchCount++;
 
-        // Delay between batches for SendGrid rate limiting
+        if (batchResult.deferred) {
+            deferred = true;
+            console.warn(`[INVITATIONS] Event ${eventId} deferred (reason in the [EMAIL] line above). Unsent invitations stay pending.`);
+            break;
+        }
+
+        // Delay between batches to stay under provider rate limits
         if (batchCount < MAX_BATCHES) {
             await sleep(DELAY_BETWEEN_BATCHES_MS);
         }
@@ -108,6 +119,7 @@ export async function processInvitations(
         failed: totalFailed,
         remaining,
         completed,
+        deferred,
     };
 }
 
@@ -117,8 +129,9 @@ export async function processInvitations(
  */
 async function processInvitationBatch(
     invitations: EventInvitation[],
-    context: InvitationContext
-): Promise<{ processed: number; sent: number; failed: number }> {
+    context: InvitationContext,
+    failureStreak: ReturnType<typeof createFailureStreak>
+): Promise<{ processed: number; sent: number; failed: number; revertedEarlier: number; deferred: boolean }> {
     const sentIds: string[] = [];
     const droppedIds: string[] = [];
     const droppedErrors: string[] = [];
@@ -126,7 +139,12 @@ async function processInvitationBatch(
     const template = getInvitationTemplate(context.templateId as InvitationTemplateId);
     const subject = `${context.organiserName} invites you to ${context.eventTitle}`;
 
-    for (const invitation of invitations) {
+    let deferredIds: string[] = [];
+    let streakStopped = false;
+    let revertedEarlier = 0;
+
+    for (let index = 0; index < invitations.length; index++) {
+        const invitation = invitations[index];
         try {
             const recipientName = invitation.recipient_name || "there";
 
@@ -148,25 +166,59 @@ async function processInvitationBatch(
             const html = template.buildHtml(templateData);
             const text = template.buildText(templateData);
 
-            await sendSendGridEmail({
-                to: invitation.recipient_email,
-                from: `London Student Network <hello@londonstudentnetwork.com>`,
-                subject,
-                html,
-                text,
-            });
+            await sendEmail(
+                {
+                    to: invitation.recipient_email,
+                    from: `London Student Network <hello@londonstudentnetwork.com>`,
+                    subject,
+                    html,
+                    text,
+                },
+                { priority: "bulk" },
+            );
 
             sentIds.push(invitation.id);
+            failureStreak.recordSuccess();
         } catch (error) {
+            if (error instanceof EmailDeferredError) {
+                deferredIds = invitations.slice(index).map((item) => item.id);
+                break;
+            }
             const errorMsg = error instanceof Error ? error.message : "Unknown error";
             console.error(`[INVITATIONS] Failed to send to ${invitation.recipient_email}: ${errorMsg}`);
             droppedIds.push(invitation.id);
             droppedErrors.push(errorMsg);
+
+            const trippedIds = failureStreak.recordFailure(errorMsg, invitation.id);
+            if (trippedIds) {
+                const inBatch = new Set(invitations.map((item) => item.id));
+                for (const id of trippedIds) {
+                    const position = droppedIds.indexOf(id);
+                    if (position >= 0) {
+                        droppedIds.splice(position, 1);
+                        droppedErrors.splice(position, 1);
+                    } else if (!inBatch.has(id)) {
+                        revertedEarlier++;
+                    }
+                }
+                const unsentIds = invitations.slice(index + 1).map((item) => item.id);
+                deferredIds = [...trippedIds, ...unsentIds];
+                console.warn(`[INVITATIONS] ${trippedIds.length} sends in a row failed with the same error ("${errorMsg}"). That points at the account or the provider, not the recipients, so those ${trippedIds.length} and ${unsentIds.length} unsent invitation(s) in this batch are back to pending and the run stops.`);
+                streakStopped = true;
+                break;
+            }
         }
     }
 
     // Batch-update all statuses in 2 queries instead of N individual updates
     await batchUpdateInvitationStatus(sentIds, droppedIds, droppedErrors);
+    await resetInvitationsToPending(deferredIds);
 
-    return { processed: invitations.length, sent: sentIds.length, failed: droppedIds.length };
+    return {
+        processed: invitations.length - (deferredIds.length - revertedEarlier),
+        sent: sentIds.length,
+        failed: droppedIds.length,
+        revertedEarlier,
+        deferred: deferredIds.length > 0 || streakStopped,
+    };
 }

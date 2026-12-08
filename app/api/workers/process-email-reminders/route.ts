@@ -15,6 +15,7 @@ import EventOrganizerSummaryEmailFallbackPayload from '@/app/components/template
 import { SQLEvent } from '@/app/lib/types';
 import { getEventOrganiserEmail, getSummaryRecipients } from '@/app/lib/data';
 import { reminderQueue } from '@/app/lib/config/private/bullmq-queue';
+import { hasEventStarted } from '@/app/lib/functions/events/event-timing';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -94,12 +95,10 @@ async function handleUserReminder(job: Job) {
             return { success: true, reason: 'admin_event_skipped' };
         }
 
-        // Check if event has already started
-        const now = new Date();
-        const eventStart = event.start_datetime ? new Date(event.start_datetime) : null;
-
-        if (eventStart && now > eventStart) {
-            console.log(`[WORKER] Event ${event_id} has already started, skipping reminder`);
+        // Drop reminders for events that already started (for example jobs that
+        // sat in the queue while email was down) instead of sending them late
+        if (hasEventStarted(sqlEvent.start_datetime ?? event.start_datetime)) {
+            console.log(`[WORKER] Event ${event_id} has already started, dropping reminder`);
             return { success: true, reason: 'event_already_started' };
         }
 
@@ -136,7 +135,9 @@ async function handleUserReminder(job: Job) {
                 user_id,
                 event_id,
                 attempts: attempts + 1,
-                buffer_time: retryDelay
+                buffer_time: retryDelay,
+                guest_email,
+                guest_name
             });
         }
 
@@ -179,6 +180,11 @@ async function handleExternalForwarding(job: Job) {
         }
 
         const event = convertSQLEventToEvent(sqlEvent as SQLEvent);
+
+        if (hasEventStarted(sqlEvent.start_datetime ?? event.start_datetime)) {
+            console.log(`[WORKER] Event ${event_id} has already started, dropping external forwarding`);
+            return { success: true, reason: 'event_already_started' };
+        }
 
         // Fetch organizer email for reply-to
         const organizerEmailResult = await getEventOrganiserEmail(sqlEvent.organiser_uid as string);
@@ -253,6 +259,11 @@ async function handleOrganizerSummary(job: Job) {
         if (sqlEvent.organiser_uid === ADMIN_ID) {
             console.log(`[WORKER] ⚠️ Skipping organizer summary for admin event ${event_id}`);
             return { success: true, reason: 'admin_event_skipped' };
+        }
+
+        if (hasEventStarted(sqlEvent.start_datetime ?? event.start_datetime)) {
+            console.log(`[WORKER] Event ${event_id} has already started, dropping organizer summary`);
+            return { success: true, reason: 'event_already_started' };
         }
 
         // Fetch all summary email recipients (co-hosts with receives_summary_emails)

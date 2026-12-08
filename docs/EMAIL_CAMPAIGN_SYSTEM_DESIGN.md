@@ -1,3 +1,5 @@
+> **Note:** this design was written for SendGrid. Email now goes through Brevo (see `docs/EMAIL.md`); the webhook is `/api/webhooks/brevo` and `email_sends.sendgrid_message_id` holds the Brevo message id.
+
 # Email Campaign System - Full Design Specification
 
 ## Executive Summary

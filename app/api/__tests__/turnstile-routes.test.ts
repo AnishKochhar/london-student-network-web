@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 const insertContactForm = vi.fn();
 
 vi.mock("@/app/lib/data", () => ({ insertContactForm }));
-vi.mock("@/app/lib/config/private/sendgrid", () => ({ default: vi.fn() }));
+vi.mock("@/app/lib/email/send", () => ({ sendEmail: vi.fn() }));
 vi.mock("@/app/components/templates/contact-form-email", () => ({ default: () => "" }));
 vi.mock("@/app/components/templates/contact-form-email-fallback", () => ({ default: () => "" }));
 

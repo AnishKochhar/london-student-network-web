@@ -1,6 +1,6 @@
 import { insertContactForm } from "@/app/lib/data";
 import { NextResponse, NextRequest } from "next/server";
-import sendSendGridEmail from "@/app/lib/config/private/sendgrid";
+import { sendEmail } from "@/app/lib/email/send";
 import ContactFormEmail from "@/app/components/templates/contact-form-email";
 import ContactFormEmailFallback from "@/app/components/templates/contact-form-email-fallback";
 
@@ -62,7 +62,7 @@ Message: ${message}
                     replyTo: email, // Set reply-to as the sender's email
                 };
 
-                await sendSendGridEmail(emailMsg);
+                await sendEmail(emailMsg);
 
                 return NextResponse.json(
                     { message: "Form submitted successfully" },

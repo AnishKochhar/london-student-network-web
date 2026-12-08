@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import sendSendGridEmail from "@/app/lib/config/private/sendgrid";
+import { sendEmail } from "@/app/lib/email/send";
 
 interface FeedbackData {
     name: string;
@@ -77,7 +77,7 @@ Submitted at: ${new Date().toLocaleString('en-GB', { timeZone: 'Europe/London' }
             html: emailHtml,
         };
 
-        await sendSendGridEmail(msg);
+        await sendEmail(msg);
 
         return NextResponse.json({
             success: true,

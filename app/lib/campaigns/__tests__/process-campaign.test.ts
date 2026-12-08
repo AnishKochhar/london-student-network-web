@@ -14,9 +14,15 @@ vi.mock("@vercel/postgres", () => ({
     sql: mockSqlFn,
 }));
 
-vi.mock("@/app/lib/config/private/sendgrid", () => ({
-    default: (...args: unknown[]) => mockSendEmail(...args),
-}));
+vi.mock("@/app/lib/email/send", async () => {
+    const { EmailDeferredError } = await vi.importActual<
+        typeof import("@/app/lib/email/daily-cap")
+    >("@/app/lib/email/daily-cap");
+    return {
+        sendEmail: (...args: unknown[]) => mockSendEmail(...args),
+        EmailDeferredError,
+    };
+});
 
 vi.mock("@/app/lib/campaigns/queries", () => ({
     fetchTemplateById: (...args: unknown[]) => mockFetchTemplate(...args),
@@ -37,6 +43,7 @@ vi.mock("@/app/lib/campaigns/email-templates", () => ({
 
 // Import after mocks
 import { processCampaign, processAllStalledCampaigns } from "../process-campaign";
+import { EmailDeferredError } from "@/app/lib/email/daily-cap";
 
 // ============================================
 // Helpers
@@ -107,8 +114,78 @@ function setupSqlResponses(responses: Array<{ rows: unknown[] }>) {
 describe("processCampaign", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mockSendEmail.mockReset();
+        mockSendEmail.mockResolvedValue({ success: true, messageId: "<msg-1@smtp-relay.mailin.fr>" });
         sqlCallIndex = 0;
         sqlResponses = [];
+    });
+
+    it("should send campaign emails with bulk priority and store the normalised message id", async () => {
+        mockFetchTemplate.mockResolvedValue(makeTemplate());
+
+        setupSqlResponses([
+            { rows: [makeCampaignRow()] },
+            { rows: [makeEmailSendRow("send-1", "alice@test.com")] },
+            { rows: [] },
+            { rows: [] },
+            { rows: [] },
+            { rows: [] },
+            { rows: [{ count: 0 }] },
+            { rows: [] },
+        ]);
+
+        await processCampaign(CAMPAIGN_ID);
+
+        expect(mockSendEmail).toHaveBeenCalledWith(expect.any(Object), { priority: "bulk" });
+        const sentUpdate = mockSqlFn.mock.calls.find((call) =>
+            (call[0] as string[]).join("?").includes("SET status = 'sent'"),
+        );
+        expect(sentUpdate).toBeDefined();
+        expect(sentUpdate).toContain("msg-1@smtp-relay.mailin.fr");
+    });
+
+    it("should put unsent emails back to pending and stop when the daily budget is used up", async () => {
+        const sends = [
+            makeEmailSendRow("send-1", "alice@test.com"),
+            makeEmailSendRow("send-2", "bob@test.com"),
+            makeEmailSendRow("send-3", "charlie@test.com"),
+        ];
+
+        mockFetchTemplate.mockResolvedValue(makeTemplate());
+
+        const retryAfter = new Date("2026-12-08T00:00:00.000Z");
+        mockSendEmail
+            .mockResolvedValueOnce({ success: true, messageId: "<a@x>" })
+            .mockRejectedValue(new EmailDeferredError("budget used up", retryAfter));
+
+        setupSqlResponses([
+            { rows: [makeCampaignRow()] },             // fetch campaign
+            { rows: sends },                           // claim batch
+            { rows: [] },                              // send-1 -> sent
+            { rows: [] },                              // contact-1
+            { rows: [] },                              // send-2 -> pending
+            { rows: [] },                              // send-3 -> pending
+            { rows: [] },                              // campaign sent_count
+            { rows: [{ count: 2 }] },                  // count remaining
+        ]);
+
+        const result = await processCampaign(CAMPAIGN_ID);
+
+        expect(result.sent).toBe(1);
+        expect(result.failed).toBe(0);
+        expect(result.totalProcessed).toBe(1);
+        expect(result.deferred).toBe(true);
+        expect(result.completed).toBe(false);
+        expect(mockSendEmail).toHaveBeenCalledTimes(2);
+
+        const pendingUpdates = mockSqlFn.mock.calls.filter((call) =>
+            (call[0] as string[]).join("?").includes("SET status = 'pending'"),
+        );
+        expect(pendingUpdates).toHaveLength(2);
+        const droppedUpdates = mockSqlFn.mock.calls.filter((call) =>
+            (call[0] as string[]).join("?").includes("'dropped'"),
+        );
+        expect(droppedUpdates).toHaveLength(0);
     });
 
     it("should process all pending emails in a campaign", async () => {
@@ -270,7 +347,8 @@ describe("processCampaign", () => {
             expect.objectContaining({
                 to: "alice@test.com",
                 subject: "Hello Alice",
-            })
+            }),
+            { priority: "bulk" }
         );
 
         // Check HTML contains personalized content
