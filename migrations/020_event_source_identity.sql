@@ -1,11 +1,15 @@
 -- Stable source identity for scraped events, and a store for the scraper's AI
 -- decisions. Additive only: three nullable columns on events, one new table.
 -- Hand-made events keep NULL source columns and are never touched by the scraper.
+-- source_hash is the hash of the content the source page showed. source_written_hash
+-- is the hash of the title, times, venue and description the scraper last wrote to
+-- the row, so a later edit on the site can be told apart from a change at the source.
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE events ADD COLUMN IF NOT EXISTS source_provider TEXT;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS source_url TEXT;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS source_hash TEXT;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS source_written_hash TEXT;
 
 -- Backfill from the sign-up link, which every scraper sets to the source page.
 -- A row qualifies only when the organiser is the scraper's organiser, the
@@ -17,7 +21,7 @@ WITH candidates AS (
   SELECT
     e.id,
     m.provider,
-    regexp_replace(regexp_replace(btrim(e.sign_up_link), '#.*$', ''), '/+$', '') AS url,
+    regexp_replace(regexp_replace(e.sign_up_link, '#.*$', ''), '/+$', '') AS url,
     e.is_deleted,
     e.created_at
   FROM events e

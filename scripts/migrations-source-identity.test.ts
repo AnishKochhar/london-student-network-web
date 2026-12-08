@@ -135,6 +135,15 @@ describe.skipIf(!TEST_URL)("migration 020 against Postgres", () => {
         expect((await sourceOf(deleted)).source_url).toBeNull();
     });
 
+    it("adds a nullable written-hash column that the backfill leaves empty", async () => {
+        const result = await client.query(
+            "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'events' AND column_name = 'source_written_hash'"
+        );
+        expect(result.rows).toEqual([{ is_nullable: "YES" }]);
+        const filled = await client.query("SELECT count(*)::int AS n FROM events WHERE source_written_hash IS NOT NULL");
+        expect(filled.rows[0].n).toBe(0);
+    });
+
     it("creates the AI decision table with one row per source and a decision check", async () => {
         const insert = (decision: string) =>
             client.query(
