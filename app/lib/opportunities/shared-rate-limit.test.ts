@@ -62,6 +62,19 @@ describe("consumeRateLimit", () => {
         expect(redisCtor).toHaveBeenCalledTimes(1);
     });
 
+    it("creates a fail-fast client with a command timeout", async () => {
+        vi.stubEnv("REDIS_URL", "redis://localhost:6379");
+        exec.mockResolvedValueOnce([[null, 1], [null, -1]]);
+        await consumeRateLimit("opts", config);
+        expect(redisCtor).toHaveBeenCalledWith(
+            "redis://localhost:6379",
+            expect.objectContaining({
+                commandTimeout: 500,
+                enableOfflineQueue: false,
+            }),
+        );
+    });
+
     it("falls back to the in-memory limiter when Redis errors", async () => {
         vi.stubEnv("REDIS_URL", "redis://localhost:6379");
         exec.mockRejectedValue(new Error("connection refused"));

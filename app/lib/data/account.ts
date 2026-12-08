@@ -4,12 +4,8 @@
  */
 
 import { sql } from "@vercel/postgres";
-import Stripe from "stripe";
+import { stripe } from "@/app/lib/stripe";
 import { convertSQLEventToEvent } from "@/app/lib/utils";
-
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-	apiVersion: "2025-09-30.clover",
-});
 
 // Main function to fetch all account data in parallel
 export async function getAccountData(userId: string) {

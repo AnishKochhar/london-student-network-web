@@ -3,6 +3,10 @@ import { redirect } from "next/navigation";
 import AdminSidebar from "../components/admin/admin-sidebar";
 import "../globals.css";
 
+// auth() below reads request cookies, so these pages already render per request.
+// Declaring it stops `next build` from trying to prerender them without a database.
+export const dynamic = "force-dynamic";
+
 export default async function AdminLayout({
     children,
 }: {

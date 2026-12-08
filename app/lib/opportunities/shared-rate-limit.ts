@@ -1,8 +1,8 @@
 /**
  * Rate limiting that is shared across serverless instances when REDIS_URL is
  * set (fixed window, INCR + PEXPIRE), and falls back to the in-memory limiter
- * when Redis is not configured or unreachable. Uses its own short-timeout
- * client so a Redis outage cannot stall a hot, best-effort route.
+ * when Redis is not configured or unreachable. Uses its own fail-fast client
+ * (commandTimeout) so a Redis outage cannot stall a hot, best-effort route.
  */
 
 import Redis from "ioredis";
@@ -29,19 +29,11 @@ function getClient(): Redis | null {
         maxRetriesPerRequest: 1,
         enableOfflineQueue: false,
         connectTimeout: 2000,
+        commandTimeout: REDIS_TIMEOUT_MS,
     });
     client.on("error", () => undefined);
     global._rateLimitRedis = client;
     return client;
-}
-
-function withTimeout<T>(promise: Promise<T>): Promise<T> {
-    return Promise.race([
-        promise,
-        new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("redis timeout")), REDIS_TIMEOUT_MS),
-        ),
-    ]);
 }
 
 export async function consumeRateLimit(
@@ -52,14 +44,12 @@ export async function consumeRateLimit(
     if (client) {
         try {
             const key = `rl:${identifier}:${config.windowMs}`;
-            const replies = await withTimeout(
-                client.multi().incr(key).pttl(key).exec(),
-            );
+            const replies = await client.multi().incr(key).pttl(key).exec();
             const count = Number(replies?.[0]?.[1]);
             let ttl = Number(replies?.[1]?.[1]);
             if (!Number.isFinite(count)) throw new Error("bad redis reply");
             if (count === 1 || !(ttl > 0)) {
-                await withTimeout(client.pexpire(key, config.windowMs));
+                await client.pexpire(key, config.windowMs);
                 ttl = config.windowMs;
             }
             return {

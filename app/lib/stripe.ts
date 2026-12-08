@@ -1,12 +1,23 @@
 import Stripe from 'stripe';
 
-if (!process.env.STRIPE_SECRET_KEY) {
-    throw new Error('STRIPE_SECRET_KEY is not defined in environment variables');
-}
+let client: Stripe | undefined;
 
-export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
-    apiVersion: '2025-09-30.clover',
-    typescript: true,
+// Created on first use, so importing this module (for example while `next build`
+// collects page data) does not need STRIPE_SECRET_KEY.
+export const stripe = new Proxy({} as Stripe, {
+    get(_target, prop) {
+        if (!client) {
+            if (!process.env.STRIPE_SECRET_KEY) {
+                throw new Error('STRIPE_SECRET_KEY is not defined in environment variables');
+            }
+            client = new Stripe(process.env.STRIPE_SECRET_KEY, {
+                apiVersion: '2025-09-30.clover',
+                typescript: true,
+            });
+        }
+        const value = Reflect.get(client, prop, client);
+        return typeof value === 'function' ? value.bind(client) : value;
+    },
 });
 
 // Platform fee configuration

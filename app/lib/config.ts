@@ -1,20 +1,14 @@
-import Redis from "ioredis";
+import type Redis from "ioredis";
+import { getSharedRedis } from "@/app/lib/config/private/redis-client";
 
-// ================================
-// redis initialization
-// ================================
-
-const REDIS_URL = process.env.REDIS_URL;
-
-if (!REDIS_URL) {
-    throw new Error("REDIS_URL environment variable is not set");
-}
-
-// Initialize the Redis client
-const redis = new Redis(REDIS_URL);
-
-redis.on("error", (error) => {
-    console.error("Error connecting to Redis:", error);
+// Resolved on first use, so importing this module (for example while `next build`
+// collects page data) neither needs REDIS_URL nor opens a connection.
+const redis = new Proxy({} as Redis, {
+    get(_target, prop) {
+        const client = getSharedRedis();
+        const value = Reflect.get(client, prop, client);
+        return typeof value === "function" ? value.bind(client) : value;
+    },
 });
 
 export { redis };

@@ -1,14 +1,9 @@
 name: CI
 
-# Runs the deterministic, secret-free quality gates on every PR and on pushes
-# to the long-lived branches. These three checks need no database or env secrets,
-# so they stay green/red purely based on code correctness.
-#
-# NOTE: `next build` is intentionally NOT a gate here. The homepage and /events
-# use ISR (revalidate) and are prerendered at build time, where they call the DB
-# and `auth()` (which needs AUTH_SECRET). Adding `build` would make CI fail
-# without database/secret env. Wire those in (or a test DB) before adding a
-# build job — a red-by-default CI gets ignored.
+# Runs the quality gates on every PR and on pushes to the long-lived branches.
+# None of them needs a database, Redis, Stripe or auth secrets: `next build`
+# skips database reads when POSTGRES_URL is unset, and Redis, Stripe and the
+# BullMQ queue are created on first use rather than at import.
 
 on:
   pull_request:
@@ -33,7 +28,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
 
       - name: Install dependencies
@@ -47,3 +42,6 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Build
+        run: pnpm build
