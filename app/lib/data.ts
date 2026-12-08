@@ -1,4 +1,5 @@
 import { sql } from "@vercel/postgres";
+import { isBuildWithoutDatabase } from "@/app/lib/build-phase";
 import {
     SQLEvent,
     ContactFormInput,
@@ -346,6 +347,7 @@ export async function fetchPaginatedUpcomingEvents(
 export async function fetchUpcomingEvents(
     userSession?: { id?: string; verified_university?: string; role?: string } | null
 ) {
+    if (isBuildWithoutDatabase()) return [];
     try {
         let data;
 
